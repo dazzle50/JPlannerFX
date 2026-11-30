@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.function.Function;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.TimeSpan;
@@ -33,10 +35,13 @@ import rjc.jplanner.plan.TimeSpan.Unit;
 import rjc.jplanner.plan.calendars.Calendar;
 import rjc.jplanner.plan.days.DayType;
 import rjc.jplanner.plan.days.DayType.Direction;
+import rjc.jplanner.plan.tasks.Dependency;
 import rjc.jplanner.plan.tasks.Dependency.DependencyType;
 import rjc.jplanner.plan.tasks.Task;
+import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.plan.tasks.TaskType;
+import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.jplanner.plan.tasks.Tasks;
 import rjc.table.data.types.DateTime;
 import rjc.table.data.types.Time;
@@ -61,18 +66,64 @@ final class TaskDateCalculation
   private final int                              m_maxPeriods;                  // largest referenced day-type period count
   private final long                             m_calendarSearches;            // bounded searches required by supported inputs
   private final long                             m_baseWork;                    // row, dependency and calendar configuration visits
+  private AdmittedCalculation<?>                 m_admission;                   // current validated calculation, if any
+  private boolean                                m_calculationStarted;          // staged task state has been used
 
-  // dependency links, captured inputs and staged timing for one task in this invocation.
+  // staged results and the first expected failure from the same pass
+  record StagedResults<T>( Map<Task, T> results, IllegalArgumentException firstFailure )
+  {
+  }
+
+  // admission fixes the horizon and the type of results the pass will produce
+  final class AdmittedCalculation<T>
+  {
+    private final DateTime               m_limit;     // validated calculation horizon
+    private final Function<TaskState, T> m_stageTask; // produces the requested result for each task
+
+    /*************************************** constructor *****************************************/
+    private AdmittedCalculation( DateTime limit, Function<TaskState, T> stageTask )
+    {
+      m_limit = limit;
+      m_stageTask = stageTask;
+    }
+
+    /***************************************** calculate *****************************************/
+    StagedResults<T> calculate()
+    {
+      if ( m_admission != this )
+        throw new IllegalStateException( "Date calculation is no longer admitted" );
+
+      // consume admission before traversal so a failed pass cannot be retried with used task state
+      m_admission = null;
+      m_calculationStarted = true;
+
+      // preserve task identity and retain independent results after expected failures
+      var results = new IdentityHashMap<Task, T>( m_orderedTasks.size() );
+      TaskFailure firstFailure = null;
+      for ( TaskState state : m_orderedTasks )
+      {
+        calculateTaskTiming( state, m_limit );
+        results.put( state.m_task, m_stageTask.apply( state ) );
+        if ( firstFailure == null )
+          firstFailure = state.m_failure;
+      }
+      return new StagedResults<>( Collections.unmodifiableMap( results ), firstFailure );
+    }
+  }
+
+  // dependency links, captured inputs and staged timing for one task in this invocation
   private static class TaskState
   {
     private final Task           m_task;           // original task identity
     private final int            m_taskNumber;     // task number captured for this run
     private final int            m_priority;       // priority captured for this run
+    private Dependency[]         m_predecessors;   // captured predecessor links in input order
     private int                  m_incoming;       // predecessors still awaiting graph processing
     private ArrayList<TaskState> m_successors;     // tasks released by graph processing
     private TimeSpan             m_duration;       // validated duration copied for calculation
     private TimeSpan             m_rounding;       // validated optional end rounding
     private DateTime             m_enteredStart;   // fixed start, or null for ASAP
+    private DateTime             m_deadline;       // warning deadline captured for quantity staging
     private boolean              m_startValidated; // start satisfies this task's supported dependency bounds
     private long                 m_durationMillis; // working-millisecond target, or -1 for another duration basis
     private TaskTiming           m_timing;         // staged dates, never applied by date calculation
@@ -144,8 +195,7 @@ final class TaskDateCalculation
       {
         throw new IllegalArgumentException( "Task " + state.m_taskNumber + ": " + failure.getMessage(), failure );
       }
-      var predecessors = state.m_task.getPredecessors();
-      edges += predecessors == null ? 0 : predecessors.size();
+      edges += state.m_predecessors == null ? 0 : state.m_predecessors.length;
     }
 
     // admit graph and calendar configuration work before any date searches
@@ -163,39 +213,31 @@ final class TaskDateCalculation
     return m_orderedTasks.size();
   }
 
-  /************************************* calculateTaskDates **************************************/
-  // return the first expected failure, or null when every task completes.
-  IllegalArgumentException calculateTaskDates( DateTime limit )
+  /***************************************** admitDates ******************************************/
+  AdmittedCalculation<TaskTiming> admitDates( DateTime limit )
   {
-    validateDateLimit( limit );
-    TaskFailure firstFailure = null;
-    for ( TaskState state : m_orderedTasks )
-    {
-      calculateTaskTiming( state, limit );
-      // remember the first deterministic failure for strict callers without aborting independent tasks
-      if ( firstFailure == null )
-        firstFailure = state.m_failure;
-    }
-    return firstFailure;
+    return admit( limit, false, state -> state.m_timing );
   }
 
-  /*************************************** collectTaskDates **************************************/
-  // collect only after calculateTaskDates has considered every task without an unexpected error.
-  Map<Task, TaskTiming> collectTaskDates()
+  /**************************************** admitResults *****************************************/
+  AdmittedCalculation<Schedule.TaskResult> admitResults( DateTime limit )
   {
-    // keep identity lookup so edits and row moves cannot rebind the staged dates to another task
-    var timing = new IdentityHashMap<Task, TaskTiming>( m_orderedTasks.size() );
-    for ( TaskState state : m_orderedTasks )
-      timing.put( state.m_task, state.m_timing );
-    return Collections.unmodifiableMap( timing );
+    return admit( limit, true, this::calculateTaskResult );
   }
 
-  /************************************** validateDateLimit **************************************/
-  private void validateDateLimit( DateTime limit )
+  /******************************************* admit *********************************************/
+  private <T> AdmittedCalculation<T> admit( DateTime limit, boolean quantities, Function<TaskState, T> stageTask )
   {
+    // task state is single-use, including when the previous pass stopped unexpectedly
+    if ( m_calculationStarted )
+      throw new IllegalStateException( "Date calculation has already started" );
+
     // keep horizon admission separate from input preflight; neither phase searches calendar dates
+    m_admission = null;
+    Objects.requireNonNull( limit, "limit" );
     long limitMillis = limit.toSerialMilliseconds();
     long earliestMillis = limitMillis;
+    long searches = m_calendarSearches;
     for ( TaskState state : m_orderedTasks )
     {
       DateTime start = state.m_enteredStart == null ? m_planStart : state.m_enteredStart;
@@ -204,6 +246,11 @@ final class TaskDateCalculation
         throw new IllegalArgumentException(
             "Task " + state.m_taskNumber + ": Start " + start + " is after calculation limit " + limit );
       earliestMillis = Math.min( earliestMillis, startMillis );
+
+      // budget duration measurement even when a task might fail or finish at its start
+      Unit unit = state.m_duration.getUnit();
+      if ( quantities && ( unit == Unit.SECONDS || unit == Unit.MINUTES || unit == Unit.HOURS || unit == Unit.DAYS ) )
+        searches++;
     }
 
     // include a spare date for stored 24:00 starts and both period scans on a completion date.
@@ -211,9 +258,14 @@ final class TaskDateCalculation
         + 2;
     long periodWork = 2L * m_maxPeriods + 1;
     // divide the remaining budget before multiplying, including extremely distant calculation limits.
-    if ( m_calendarSearches > 0 && days > ( MAX_CALENDAR_WORK - m_baseWork ) / m_calendarSearches / periodWork )
+    if ( searches > 0 && days > ( MAX_CALENDAR_WORK - m_baseWork ) / searches / periodWork )
       throw new IllegalArgumentException( "Date calculation workload exceeds " + MAX_CALENDAR_WORK
           + " estimated visits; choose an earlier limit or fewer tasks" );
+
+    // retain the checked horizon and measurement scope for the later pass
+    var admission = new AdmittedCalculation<>( limit, stageTask );
+    m_admission = admission;
+    return admission;
   }
 
   /*********************************** validateProjectCalendar ***********************************/
@@ -288,6 +340,7 @@ final class TaskDateCalculation
       };
 
     state.m_rounding = TimeSpan.parse( task.getValue( Task.FIELD.Rounding.ordinal() ) );
+    state.m_deadline = (DateTime) task.getValue( Task.FIELD.Deadline.ordinal() );
     if ( state.m_rounding != null && state.m_rounding.getNumber() <= 0 )
       throw new IllegalArgumentException( "End rounding must be positive or absent" );
     if ( task.getTaskType() == TaskType.START_ON_DURATION )
@@ -299,18 +352,19 @@ final class TaskDateCalculation
 
     int searches = state.m_durationMillis > 0
         || state.m_duration.getUnit() == Unit.DAYS && state.m_duration.getNumber() > 0 ? 1 : 0;
-    return searches + prepareDependencies( task );
+    return searches + prepareDependencies( state.m_predecessors );
   }
 
   /************************************* prepareDependencies *************************************/
-  private static int prepareDependencies( Task task )
+  private static int prepareDependencies( Dependency[] predecessors )
   {
     // validate supported dependencies and count their bounded calendar searches
+    if ( predecessors == null )
+      return 0;
+
     int searches = 0;
-    var predecessors = task.getPredecessors();
-    for ( int index = 0; predecessors != null && index < predecessors.size(); index++ )
+    for ( Dependency dependency : predecessors )
     {
-      var dependency = predecessors.get( index );
       if ( ( dependency.type != DependencyType.FS && dependency.type != DependencyType.SS )
           || dependency.lag100ths < 0 )
         throw new IllegalArgumentException(
@@ -355,15 +409,47 @@ final class TaskDateCalculation
     state.m_timing = new TaskTiming( start, normalFinish, state.m_startValidated ? null : problem, problem, finish );
   }
 
+  /************************************* calculateTaskResult *************************************/
+  private Schedule.TaskResult calculateTaskResult( TaskState state )
+  {
+    DateTime start = state.m_timing.getStart();
+    DateTime normalFinish = state.m_timing.getEnd();
+    DateTime finish = state.m_timing.getRoundedEnd();
+    Unit unit = state.m_duration.getUnit();
+    Double duration = null;
+    if ( state.m_startValidated && finish != null )
+      duration = switch ( unit )
+      {
+        case SECONDS -> m_calendar.workingMillisBetween( start, finish ) / 1_000.0;
+        case MINUTES -> m_calendar.workingMillisBetween( start, finish ) / 60_000.0;
+        case HOURS -> m_calendar.workingMillisBetween( start, finish ) / 3_600_000.0;
+        case DAYS -> m_calendar.equivalentDaysBetween( start, finish );
+        case WEEKS, MONTHS, YEARS -> null;
+      };
+
+    // assignment absence proves both work measures are zero even when dates remain unavailable
+    var values = new TaskCalculatedValues( duration, duration == null ? null : unit, 0.0, 0.0 );
+    boolean zeroWork = state.m_startValidated && normalFinish != null
+        && normalFinish.toSerialMilliseconds() > start.toSerialMilliseconds();
+    boolean deadlineExceeded = finish != null && state.m_deadline != null
+        && finish.toSerialMilliseconds() > state.m_deadline.toSerialMilliseconds();
+    Set<TaskWarning> warnings = zeroWork && deadlineExceeded
+        ? Set.of( TaskWarning.ZERO_WORK, TaskWarning.DEADLINE_EXCEEDED )
+        : zeroWork ? Set.of( TaskWarning.ZERO_WORK )
+            : deadlineExceeded ? Set.of( TaskWarning.DEADLINE_EXCEEDED ) : Set.of();
+    return new Schedule.TaskResult( state.m_timing, values, warnings );
+  }
+
   /************************************* calculateTaskStart **************************************/
   private DateTime calculateTaskStart( TaskState state, DateTime limit )
   {
     // keep an ASAP candidate private until every supported predecessor bound validates
     DateTime candidate = state.m_enteredStart == null ? m_planStart : state.m_enteredStart;
-    var predecessors = state.m_task.getPredecessors();
-    for ( int index = 0; predecessors != null && index < predecessors.size(); index++ )
+    if ( state.m_predecessors == null )
+      return candidate;
+
+    for ( Dependency dependency : state.m_predecessors )
     {
-      var dependency = predecessors.get( index );
       TaskState predecessor = m_statesByTask.get( dependency.task );
       if ( dependency.type == DependencyType.SS )
       {
@@ -495,20 +581,23 @@ final class TaskDateCalculation
   /*************************************** linkTaskStates ****************************************/
   private static void linkTaskStates( List<TaskState> states, IdentityHashMap<Task, TaskState> statesByTask )
   {
-    // build incoming counts and successor links from predecessor relationships
+    // capture the same predecessor links used to build incoming counts and successor links
     // all states must exist before linking so predecessors can appear later in the task list
     for ( TaskState state : states )
     {
       var predecessors = state.m_task.getPredecessors();
-      if ( predecessors == null )
+      if ( predecessors == null || predecessors.size() == 0 )
         continue;
 
-      for ( int index = 0; index < predecessors.size(); index++ )
+      state.m_predecessors = new Dependency[predecessors.size()];
+      for ( int index = 0; index < state.m_predecessors.length; index++ )
       {
         var dependency = predecessors.get( index );
         TaskState predecessor = dependency == null ? null : statesByTask.get( dependency.task );
         if ( predecessor == null )
           throw new IllegalStateException( "Invalid predecessor for task " + state.m_taskNumber );
+
+        state.m_predecessors[index] = dependency;
 
         // allocate successor storage only for tasks that need it
         if ( predecessor.m_successors == null )

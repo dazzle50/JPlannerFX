@@ -20,10 +20,13 @@ package rjc.jplanner.plan.schedule;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.tasks.Task;
+import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
+import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.table.Utils;
 import rjc.table.data.types.DateTime;
 
@@ -33,6 +36,18 @@ import rjc.table.data.types.DateTime;
 
 public final class Schedule
 {
+  // validated staged fields for one task; none are applied to the live plan.
+  static record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<TaskWarning> warnings )
+  {
+    /*************************************** constructor *****************************************/
+    TaskResult
+    {
+      Objects.requireNonNull( timing, "timing" );
+      Objects.requireNonNull( values, "values" );
+      warnings = Set.copyOf( warnings );
+    }
+  }
+
   /***************************************** constructor *****************************************/
   private Schedule()
   {
@@ -68,13 +83,12 @@ public final class Schedule
     {
       Objects.requireNonNull( plan, "plan" );
       Objects.requireNonNull( limit, "limit" );
-      var calculation = new TaskDateCalculation( plan );
-      IllegalArgumentException failure = calculation.calculateTaskDates( limit );
-      // retain the strict contract after considering independent work; expose no map on failure.
-      if ( failure != null )
-        throw failure;
+      var staged = new TaskDateCalculation( plan ).admitDates( limit ).calculate();
+      // retain the strict contract after considering independent work
+      if ( staged.firstFailure() != null )
+        throw staged.firstFailure();
 
-      Map<Task, TaskTiming> timing = calculation.collectTaskDates();
+      Map<Task, TaskTiming> timing = staged.results();
       Utils.trace( "SCHEDULE DATES complete", "tasks=", timing.size(), "limit=", limit, "applied=false" );
       return timing;
     }
@@ -95,16 +109,53 @@ public final class Schedule
     {
       Objects.requireNonNull( plan, "plan" );
       Objects.requireNonNull( limit, "limit" );
-      var calculation = new TaskDateCalculation( plan );
-      IllegalArgumentException failure = calculation.calculateTaskDates( limit );
-      Map<Task, TaskTiming> timing = calculation.collectTaskDates();
-      Utils.trace( failure == null ? "SCHEDULE PARTIAL DATES complete" : "SCHEDULE PARTIAL DATES partial", "tasks=",
-          timing.size(), "limit=", limit, "applied=false" );
+      var staged = new TaskDateCalculation( plan ).admitDates( limit ).calculate();
+      Map<Task, TaskTiming> timing = staged.results();
+      Utils.trace( staged.firstFailure() == null ? "SCHEDULE PARTIAL DATES complete" : "SCHEDULE PARTIAL DATES partial",
+          "tasks=", timing.size(), "limit=", limit, "applied=false" );
       return timing;
     }
     catch ( RuntimeException failure )
     {
       Utils.trace( "SCHEDULE PARTIAL DATES failed", failure.getClass().getSimpleName(), failure.getMessage() );
+      throw failure;
+    }
+  }
+
+  /************************************** stageTaskResults ***************************************/
+  // strict internal staging; callers must serialize model edits throughout this calculation.
+  static Map<Task, TaskResult> stageTaskResults( Plan plan, DateTime limit )
+  {
+    return stageTaskResults( plan, limit, false );
+  }
+
+  /*********************************** stagePartialTaskResults ***********************************/
+  // retain validated partial fields and continue independent tasks without applying results.
+  static Map<Task, TaskResult> stagePartialTaskResults( Plan plan, DateTime limit )
+  {
+    return stageTaskResults( plan, limit, true );
+  }
+
+  /************************************** stageTaskResults ***************************************/
+  private static Map<Task, TaskResult> stageTaskResults( Plan plan, DateTime limit, boolean partial )
+  {
+    Utils.trace( "SCHEDULE RESULTS begin", "limit=", limit, "partial=", partial );
+    try
+    {
+      Objects.requireNonNull( plan, "plan" );
+      Objects.requireNonNull( limit, "limit" );
+      var staged = new TaskDateCalculation( plan ).admitResults( limit ).calculate();
+      IllegalArgumentException failure = staged.firstFailure();
+      if ( failure != null && !partial )
+        throw failure;
+      Map<Task, TaskResult> results = staged.results();
+      Utils.trace( failure == null ? "SCHEDULE RESULTS complete" : "SCHEDULE RESULTS partial", "tasks=", results.size(),
+          "limit=", limit, "applied=false" );
+      return results;
+    }
+    catch ( RuntimeException failure )
+    {
+      Utils.trace( "SCHEDULE RESULTS failed", failure.getClass().getSimpleName(), failure.getMessage() );
       throw failure;
     }
   }

@@ -19,6 +19,7 @@
 package rjc.jplanner.plan.tasks;
 
 import java.util.Objects;
+import java.util.Set;
 
 import rjc.jplanner.plan.TimeSpan;
 import rjc.table.Utils;
@@ -30,20 +31,23 @@ import rjc.table.data.types.DateTime;
 
 public class Task
 {
-  private String        m_title;        // free text title
-  private TimeSpan      m_duration;     // duration of task
-  private TaskTiming    m_timing;       // task dates and explanations for unavailable dates
-  private TimeSpan      m_work;         // work effort for task
-  private Predecessors  m_predecessors; // task predecessors
-  private TaskResources m_resources;    // resources allocated to task
-  private TaskType      m_type;         // task type
-  private int           m_priority;     // overall task priority (0 to 999)
-  private DateTime      m_deadline;     // task warning deadline
-  private String        m_cost;         // calculated cost based on resource use TODO
-  private TimeSpan      m_endRounding;  // individual end rounding, null for none
-  private String        m_comment;      // free text comment
+  private String               m_title;            // free text title
+  private TimeSpan             m_duration;         // duration of task
+  private TaskTiming           m_timing;           // task dates and explanations for unavailable dates
+  private TimeSpan             m_work;             // work effort for task
+  private Predecessors         m_predecessors;     // task predecessors
+  private TaskResources        m_resources;        // resources allocated to task
+  private TaskType             m_type;             // task type
+  private int                  m_priority;         // overall task priority (0 to 999)
+  private DateTime             m_deadline;         // task warning deadline
+  private String               m_cost;             // calculated cost based on resource use TODO
+  private TimeSpan             m_endRounding;      // individual end rounding, null for none
+  private String               m_comment;          // free text comment
 
-  private int           m_indent;       // task indent level, zero for no indent
+  private int                  m_indent;           // task indent level, zero for no indent
+
+  private TaskCalculatedValues m_calculatedValues; // calculated duration and work, separate from inputs
+  private Set<TaskWarning>     m_warnings;         // validated scheduling warnings for this task
 
   public enum FIELD
   {
@@ -56,6 +60,8 @@ public class Task
     // initialise
     m_duration = new TimeSpan( "1d" );
     m_timing = new TaskTiming();
+    m_calculatedValues = TaskCalculatedValues.empty();
+    m_warnings = Set.of();
     m_type = TaskType.ASAP_FIXED_DURATION;
     m_priority = 100;
     m_indent = 0;
@@ -98,6 +104,31 @@ public class Task
     m_timing = timing;
   }
 
+  /************************************* getCalculatedValues *************************************/
+  public TaskCalculatedValues getCalculatedValues()
+  {
+    return m_calculatedValues;
+  }
+
+  /************************************* setCalculatedValues *************************************/
+  public void setCalculatedValues( TaskCalculatedValues values )
+  {
+    m_calculatedValues = Objects.requireNonNull( values, "values" );
+  }
+
+  /**************************************** getWarnings ******************************************/
+  public Set<TaskWarning> getWarnings()
+  {
+    return m_warnings;
+  }
+
+  /**************************************** setWarnings ******************************************/
+  public void setWarnings( Set<TaskWarning> warnings )
+  {
+    // retain an immutable snapshot, independent of the caller's collection
+    m_warnings = Set.copyOf( warnings );
+  }
+
   /************************************ resetCalculatedResults ***********************************/
   public void resetCalculatedResults( boolean summary )
   {
@@ -106,6 +137,8 @@ public class Task
     boolean fixedStart = !summary
         && ( m_type == TaskType.START_ON_DURATION || m_type == TaskType.START_ON_WORK || fixedEnd );
     m_timing = m_timing.withoutCalculatedDates( fixedStart, fixedEnd );
+    m_calculatedValues = TaskCalculatedValues.empty();
+    m_warnings = Set.of();
     m_cost = null;
   }
 
