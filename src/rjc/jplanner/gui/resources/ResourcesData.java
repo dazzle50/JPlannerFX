@@ -23,6 +23,8 @@ import java.util.Collections;
 import java.util.List;
 
 import javafx.geometry.Pos;
+import rjc.jplanner.gui.PlanContext;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.resources.Resource;
 import rjc.jplanner.plan.resources.Resource.FIELD;
 import rjc.jplanner.plan.resources.Resources;
@@ -106,12 +108,11 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   @Override
   protected String setValue( int dataColumn, int dataRow, Object newValue, boolean commit )
   {
-    // if committing initials, then signal row changed
-    if ( commit && dataColumn == FIELD.Initials.ordinal() )
+    // validate or apply a resource edit and redraw the row after an accepted initials change
+    String problem = m_resources.setValue( dataRow, dataColumn, newValue, commit );
+    if ( commit && problem == null && dataColumn == FIELD.Initials.ordinal() )
       signalRowChanged( dataRow );
-
-    // test if value can/could be set
-    return m_resources.setValue( dataRow, dataColumn, newValue, commit );
+    return problem;
   }
 
   /****************************************** swapRows *******************************************/
@@ -149,6 +150,10 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
 
     // insert the new rows and update row count
     m_resources.addAll( insertIndex, toInsert );
+    // undo can restore named resources as well as insert blank rows
+    if ( getUserData() instanceof PlanContext context && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE
+        && toInsert.stream().anyMatch( resource -> !resource.isBlank() ) )
+      context.getPlan().resetCalculatedResults();
     setRowCount( getRowCount() + toInsert.size() );
 
     return true;
@@ -170,6 +175,9 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   {
     // snapshot the resources being removed before clearing the sublist
     var deleted = new ArrayList<Object>( m_resources.subList( deleteIndex, deleteIndex + count ) );
+    if ( getUserData() instanceof PlanContext context && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE
+        && deleted.stream().anyMatch( resource -> !( (Resource) resource ).isBlank() ) )
+      context.getPlan().resetCalculatedResults();
     m_resources.subList( deleteIndex, deleteIndex + count ).clear();
     setRowCount( getRowCount() - count );
     return deleted;

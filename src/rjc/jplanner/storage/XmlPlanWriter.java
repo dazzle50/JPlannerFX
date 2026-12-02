@@ -33,6 +33,8 @@ public final class XmlPlanWriter
   /******************************************** write ********************************************/
   public void write( Plan plan, XmlWriter xml ) throws Exception
   {
+    // write plan inputs and any retained schedule to XML
+
     // reject malformed outlines before emitting plan data rather than saving an unloadable hierarchy
     plan.getTasks().buildHierarchy();
 
@@ -52,6 +54,7 @@ public final class XmlPlanWriter
     writeCalendars( xml );
     writeResources( xml );
     writeTasks( xml );
+    XmlScheduleResults.write( m_plan, xml );
 
     xml.endElement(); // XML_PLAN_DATA
   }
@@ -206,6 +209,7 @@ public final class XmlPlanWriter
     var tasks = m_plan.getTasks();
     xml.startElement( XmlLabels.XML_TASK_DATA );
     xml.attribute( XmlLabels.XML_COUNT, tasks.size() );
+    boolean retained = m_plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE;
 
     int id = -1;
     for ( var task : tasks )
@@ -213,13 +217,14 @@ public final class XmlPlanWriter
       id++;
 
       // skip blank tasks
-      if ( task.isBlank() )
+      if ( id != 0 && task.isBlank() )
         continue;
 
       xml.startElement( XmlLabels.XML_TASK );
 
       xml.attribute( XmlLabels.XML_ID, id );
-      xml.attribute( XmlLabels.XML_TITLE, task.getValue( Task.FIELD.Title.ordinal() ) );
+      if ( !task.isBlank() )
+        xml.attribute( XmlLabels.XML_TITLE, task.getValue( Task.FIELD.Title.ordinal() ) );
       xml.attribute( XmlLabels.XML_INDENT, task.getIndent() );
       xml.attribute( XmlLabels.XML_TYPE, task.getTaskType().name() );
       xml.attribute( XmlLabels.XML_DURATION, task.getValue( Task.FIELD.Duration.ordinal() ) );
@@ -230,13 +235,14 @@ public final class XmlPlanWriter
       if ( work != null )
         xml.attribute( XmlLabels.XML_WORK, work );
 
-      // write optional date-time fields
+      // retained schedules store derived dates in the result section; keep fixed inputs in task data
       var start = task.getValue( Task.FIELD.Start.ordinal() );
-      if ( start != null )
+      var type = task.getTaskType();
+      if ( start != null && ( !retained || id != 0 && type.hasFixedStart() ) )
         xml.attribute( XmlLabels.XML_START, start );
 
       var end = task.getValue( Task.FIELD.End.ordinal() );
-      if ( end != null )
+      if ( end != null && ( !retained || id != 0 && type.hasFixedEnd() ) )
         xml.attribute( XmlLabels.XML_END, end );
 
       var deadline = task.getValue( Task.FIELD.Deadline.ordinal() );

@@ -207,6 +207,8 @@ class GanttNavigation
   /***************************************** taskBounds ******************************************/
   private TaskBounds taskBounds()
   {
+    // find the task and deadline bounds used for Gantt fitting and scrolling
+
     // include deadlines locally without changing the plan's calculated start and end properties
     var tasks = m_context.getPlan().getTasks();
     DateTime start = null;
@@ -217,8 +219,8 @@ class GanttNavigation
       if ( task.isBlank() )
         continue;
 
-      DateTime taskStart = (DateTime) task.getValue( Task.FIELD.Start.ordinal() );
-      DateTime taskEnd = (DateTime) task.getValue( Task.FIELD.End.ordinal() );
+      DateTime taskStart = task.getDisplayStart();
+      DateTime taskEnd = task.getDisplayEnd();
       DateTime deadline = (DateTime) task.getValue( Task.FIELD.Deadline.ordinal() );
       if ( taskStart != null )
       {

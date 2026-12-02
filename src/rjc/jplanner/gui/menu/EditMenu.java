@@ -25,7 +25,10 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyCombination.Modifier;
+import javafx.scene.input.KeyEvent;
 import rjc.jplanner.gui.PlanContext;
+import rjc.jplanner.plan.Plan;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.schedule.Schedule;
 import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.undo.UndoStack;
@@ -108,20 +111,45 @@ public class EditMenu extends Menu
   {
     // trigger plan scheduling
     MenuItem editSchedule = new MenuItem( "Schedule" );
-    editSchedule.setOnAction( event ->
+    var shortcut = new KeyCodeCombination( KeyCode.F9 );
+    editSchedule.setAccelerator( shortcut );
+    editSchedule.setOnAction( event -> applySchedule() );
+
+    // table views consume key presses before the menu accelerator gets them
+    m_context.getGui().addEventFilter( KeyEvent.KEY_PRESSED, event ->
     {
-      // opening the menu has already finished editing through the shared menu and popup handlers
-      try
+      if ( shortcut.match( event ) )
       {
-        Schedule.schedule( m_context.getPlan() );
-        m_context.getStatus().update( Level.INFO, "Inputs checked; scheduling calculation is not implemented yet" );
-      }
-      catch ( IllegalArgumentException | IllegalStateException exception )
-      {
-        m_context.getStatus().update( Level.ERROR, "Scheduling pre-checks failed: " + exception.getMessage() );
+        event.consume();
+        editSchedule.fire();
       }
     } );
     return editSchedule;
   }
 
+  /**************************************** applySchedule ****************************************/
+  private void applySchedule()
+  {
+    // finish active edits, run scheduling and report its outcome
+    m_context.getGui().finishEditing();
+    Plan plan = m_context.getPlan();
+    long revision = plan.getScheduleRevision();
+    try
+    {
+      Schedule.apply( plan );
+    }
+    catch ( RuntimeException failure )
+    {
+      if ( plan.getScheduleRevision() != revision )
+        m_context.refreshScheduleResults();
+      m_context.getStatus().update( Level.ERROR, "Scheduling failed: " + failure.getMessage() );
+      return;
+    }
+
+    m_context.refreshScheduleResults();
+    if ( plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE )
+      m_context.getStatus().update( Level.INFO, "Schedule complete" );
+    else
+      m_context.getStatus().update( Level.WARNING, "Schedule partial: " + plan.getScheduleReason() );
+  }
 }

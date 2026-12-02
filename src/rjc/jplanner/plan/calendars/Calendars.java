@@ -21,6 +21,7 @@ package rjc.jplanner.plan.calendars;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.Objects;
 
 import rjc.jplanner.Main;
 import rjc.jplanner.plan.Plan;
@@ -76,6 +77,8 @@ public class Calendars extends ArrayList<Calendar>
   /****************************************** setValue *******************************************/
   public String setValue( int calendarIndex, int field, Object newValue, boolean commit )
   {
+    // validate or apply a calendar field change and track whether it makes retained results stale
+
     // reject duplicate calendar names
     if ( field == Calendar.FIELD.Name.ordinal() )
     {
@@ -91,8 +94,23 @@ public class Calendars extends ArrayList<Calendar>
         if ( !( value instanceof DayType day ) || m_weakPlan.get().getDayTypes().indexOf( day ) < 0 )
           return "Exception day type does not belong to this plan";
 
-    // delegate to calendar to set value, and return any error message
-    return get( calendarIndex ).setValue( field, newValue, commit );
+    Calendar calendar = get( calendarIndex );
+    Plan plan = m_weakPlan.get();
+    if ( !commit || field == Calendar.FIELD.Name.ordinal() || plan.getScheduleOutcome() == Plan.ScheduleOutcome.NONE
+        || plan.isScheduleOutOfDate() )
+      return calendar.setValue( field, newValue, commit );
+
+    // compare contents before the calendar mutates its live exception map
+    Object before = calendar.getValue( field );
+    if ( field == Calendar.FIELD.Cycle.ordinal() )
+      before = calendar.getNormals();
+    else if ( field == Calendar.FIELD.Exceptions.ordinal() )
+      before = calendar.getExceptions();
+    boolean changed = !Objects.equals( before, newValue );
+    String problem = calendar.setValue( field, newValue, true );
+    if ( changed && problem == null )
+      plan.markScheduleOutOfDate();
+    return problem;
   }
 
 }

@@ -2,9 +2,9 @@
 
 Preserve the project's established style when updating or replacing code. Refactoring must not silently replace its comment conventions with a different style. Apply style changes to the code being worked on; avoid unrelated whole-project formatting.
 
-When replacing or renaming a class, also consult its previous version in version control, when available. Preserve useful documentation, updating it to describe the new implementation accurately.
+When replacing or renaming a Java type, also consult its previous version in version control, when available. Preserve useful documentation, updating it to describe the new implementation accurately.
 
-The Java guidance and examples below apply regardless of the project's directory layout or framework. For other languages, follow the project's established language-specific conventions.
+For other languages, follow the project's established language-specific conventions.
 
 ## Working practices
 
@@ -14,37 +14,40 @@ The Java guidance and examples below apply regardless of the project's directory
 
 ## Design and implementation
 
-- Strive for simple, concise code that is easy to understand and maintain. Keep control flow easy to follow.
-- Use blank lines to separate logical sections of code and make the flow easier to follow. Preserve useful existing spacing, keep closely related statements together, and avoid excessive blank lines.
+- Prefer straightforward control flow, even if it takes a few more lines.
+- Add or keep a blank line between distinct steps. Keep related statements together.
 - Follow established patterns in the project. Prefer familiar Java constructs; avoid exotic language techniques or clever abstractions when a straightforward solution is sufficient.
 - Before introducing a new implementation pattern, inspect nearby code and comparable features. Follow the relevant existing approach for class structure, UI behaviour, validation, and undo/redo. If existing approaches differ, prefer the closest comparable implementation unless it has a clear defect.
 - Avoid unnecessary helper methods and layers of indirection. Extract a helper when it meaningfully clarifies the code, reduces duplication, or supports reuse.
 - Make code easy to use and reuse through clear names, straightforward interfaces, and minimal coupling. Avoid speculative generalisation for needs the project does not have.
-- Take appropriate steps to achieve strong performance in likely performance-sensitive areas. Choose suitable algorithms and data structures, avoid unnecessary repeated work and allocations in frequently executed paths, and measure when performance trade-offs are uncertain. Keep optimisations focused and explain any non-obvious complexity they require.
+- In performance-sensitive code, choose efficient algorithms and data structures, avoid unnecessary repeated work and allocations, and measure uncertain trade-offs. Check what range, precision, and rounding the calculation actually requires, and prefer primitive arithmetic when it meets those needs. Keep optimisations focused and explain any non-obvious complexity they add.
 
 ## Existing conventions
 
-- Use the project's configured source formatter for mechanical formatting.
-- Retain the file's naming conventions, including existing `m_` field names. Renamed or replacement classes inherit their predecessor's field naming conventions; meaningful field renames must retain the existing prefix. Do not rename variables solely to impose another convention.
-- Preserve existing licence headers. Follow `.gitattributes` for line endings where specified; otherwise preserve the file's established convention. If a file already has mixed line endings, use untouched portions and neighbouring files to determine the intended convention.
+- Format only the code you change and match the surrounding style. Use the project’s Eclipse formatter profile when it can do both.
+- Retain the file's naming conventions, including existing `m_` field names. Renamed or replacement Java types inherit their predecessor’s field naming conventions; meaningful field renames must retain the existing prefix. Do not rename variables solely to impose another convention.
+- Preserve existing licence headers. Follow `.gitattributes` where it specifies line endings. Otherwise, preserve existing files’ working-tree line endings and match nearby files of the same type when creating a file. In a file with mixed line endings, match the surrounding lines when editing and leave untouched lines as they are.
 
 ## Comments and documentation
 
-- Preserve existing three-line asterisk class banners for top-level Java classes and add them to new top-level Java classes, with a short description of each class's purpose. Nested classes, records, interfaces, and enums must not have banners; use a single-line comment only when helpful and appropriate.
-- Preserve existing asterisk separators and add one before each new Java constructor and method, labelled with `constructor` or the method name. Place the separator before any associated comments, Javadoc, and annotations. When renaming a method, update its separator label to match; constructor labels remain `constructor`. Match the surrounding separator width and alignment, or the embedded examples in new files.
+- Preserve existing banners. Add a three-line asterisk banner if one is missing when you add, rename, or replace a top-level Java class, record, interface, or enum. Briefly describe the type’s purpose/intent. For new nested types, use a single-line comment.
+- Preserve existing asterisk separators. Add a separator before each new constructor or method in a named Java type, including nested types, interface methods, and compact record constructors. Separators are optional in anonymous classes. Label each separator with `constructor` or the method name. Place the separator before any associated comments, Javadoc, and annotations. When renaming a method, update its separator label to match; constructor labels remain `constructor`. Match the width and alignment of nearby separators. If there are none, follow the embedded examples.
 - Use short trailing field comments describing each field's purpose.
-- Use concise comments for logical blocks, normally beginning with a lowercase word, as in `// construct data model` or `// revert command` in Java.
-- Explain non-obvious validation rules, object identity, undo behaviour, and ordering constraints. Retain these explanations when moving the associated code.
-- Do not introduce new Javadoc unless explicitly asked to add it. Preserve and update useful existing Javadoc when moving or replacing code; this is maintenance of existing documentation, not new Javadoc. Fix errors and mistakes in existing Javadoc.
+- When you add a Java method or constructor or change its signature or body, start its body, if present, with a one-line `//` comment summarising its purpose/intent.
+- Use short comments to mark the main steps in a method and help readers see how they fit together. Explain what a step accomplishes or why it is needed when its purpose is unclear. Keep useful comments with the code they describe. Start comments with a lowercase word by default.
+- Explain non-obvious validation rules, object identity, undo behaviour, and ordering constraints.
+- Do not introduce new Javadoc unless explicitly asked to add it. Preserve and update useful existing Javadoc when moving or replacing code. Correct errors in existing Javadoc for code you change, move, or replace.
 - Keep source comments focused on the code; omit conversational history and temporary implementation notes.
 
 ## Embedded examples
 
 ### Class banner, field comments, and method separators
 
-Place the class banner after the imports. Use descriptive field comments and label each constructor and method separator as illustrated below.
+Place each banner before its top-level type declaration.
 
 ```java
+import java.util.List;
+
 /*************************************************************************************************/
 /******************************** Collection of names for lookup *********************************/
 /*************************************************************************************************/
@@ -63,6 +66,7 @@ public class NameCollection
   /******************************************* contains ******************************************/
   public boolean contains( String name )
   {
+    // check for an exact match among the stored names
     return m_names.contains( name );
   }
 }
@@ -70,7 +74,7 @@ public class NameCollection
 
 ### Validation, undo, and ordering comments
 
-Explain the reason for a constraint or sequence beside the relevant code. For example, an undo operation may need saved values to restore the original state. This method excerpt assumes an undo interface and an existing `apply` method:
+Explain the reason for a constraint or sequence beside the relevant code. The example below assumes an undo interface and an existing `apply` method.
 
 ```java
   /******************************************** undo *********************************************/
@@ -87,7 +91,7 @@ Other useful block-comment patterns include:
 ```java
 // validate all entries before changing the collection to avoid partial updates
 // restore the same objects so existing references remain valid
-// insert from highest to lowest index to avoid shifting remaining insertion positions
+// restore items from lowest to highest original index so each item returns to its original position
 // reserve supplied names first so generated defaults cannot take a later entry's name
 // refresh the view after the current edit has finished committing
 ```

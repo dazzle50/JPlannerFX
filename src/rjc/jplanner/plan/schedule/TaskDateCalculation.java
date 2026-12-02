@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
@@ -33,6 +34,7 @@ import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.TimeSpan.Unit;
 import rjc.jplanner.plan.calendars.Calendar;
+import rjc.jplanner.plan.calendars.WorkingCalendar;
 import rjc.jplanner.plan.days.DayType;
 import rjc.jplanner.plan.days.DayType.Direction;
 import rjc.jplanner.plan.tasks.Dependency;
@@ -43,6 +45,7 @@ import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.plan.tasks.TaskType;
 import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.jplanner.plan.tasks.Tasks;
+import rjc.table.data.types.Date;
 import rjc.table.data.types.DateTime;
 import rjc.table.data.types.Time;
 
@@ -52,22 +55,25 @@ import rjc.table.data.types.Time;
 
 final class TaskDateCalculation
 {
-  private static final int                       MAX_DATE_TASKS    = 1_000;     // task limit
-  private static final long                      MAX_CALENDAR_WORK = 1_000_000; // visit limit
+  private static final int                       MAX_DATE_TASKS    = 1_000;             // task limit
+  private static final long                      MAX_CALENDAR_WORK = 1_000_000;         // visit limit
 
   private static final Comparator<TaskState>     STATE_ORDER       = Comparator
       .comparingInt( ( TaskState state ) -> state.m_priority ).reversed()
-      .thenComparingInt( state -> state.m_taskNumber );                         // graph order
+      .thenComparingInt( state -> state.m_taskNumber );                                 // graph order
 
-  private final DateTime                         m_planStart;                   // plan default start captured for this invocation
-  private final Calendar                         m_calendar;                    // validated project calendar
-  private final IdentityHashMap<Task, TaskState> m_statesByTask;                // task identity lookup for graph and dates
-  private final List<TaskState>                  m_orderedTasks;                // dependency-ready priority order
-  private final int                              m_maxPeriods;                  // largest referenced day-type period count
-  private final long                             m_calendarSearches;            // bounded searches required by supported inputs
-  private final long                             m_baseWork;                    // row, dependency and calendar configuration visits
-  private AdmittedCalculation<?>                 m_admission;                   // current validated calculation, if any
-  private boolean                                m_calculationStarted;          // staged task state has been used
+  private final DateTime                         m_planStart;                           // plan default start captured for this invocation
+  private final WorkingCalendar                  m_calendar;                            // validated project calendar
+  private final IdentityHashMap<Task, TaskState> m_statesByTask;                        // task identity lookup for graph and dates
+  private final List<TaskState>                  m_orderedTasks;                        // dependency-ready priority order
+  private final int                              m_maxPeriods;                          // largest referenced day-type period count
+  private final long                             m_calendarSearches;                    // bounded searches required by supported inputs
+  private final long                             m_baseWork;                            // row, dependency and calendar configuration visits
+  private final boolean                          m_countCalendarWork;                   // per-date accounting for automatic runs
+  private long                                   m_remainingDates  = MAX_CALENDAR_WORK; // shared calendar-date visits remaining
+  private String                                 m_calendarLimitReason;                 // set only when a visit is refused
+  private AdmittedCalculation<?>                 m_admission;                           // current validated calculation, if any
+  private boolean                                m_calculationStarted;                  // staged task state has been used
 
   // staged results and the first expected failure from the same pass
   record StagedResults<T>( Map<Task, T> results, IllegalArgumentException firstFailure )
@@ -161,7 +167,16 @@ final class TaskDateCalculation
   // one calculation per instance; callers must serialize model edits throughout preparation and calculation.
   TaskDateCalculation( Plan plan )
   {
+    // prepare an attempt that will use the caller's explicit horizon
+    this( plan, false );
+  }
+
+  /***************************************** constructor *****************************************/
+  TaskDateCalculation( Plan plan, boolean countCalendarWork )
+  {
     // prepare private working data without changing inputs or retained calculated results
+    m_countCalendarWork = countCalendarWork;
+
     Objects.requireNonNull( plan, "plan" );
 
     // validate plan structure before allocating task states
@@ -178,7 +193,10 @@ final class TaskDateCalculation
 
     // validate calendar ownership and build the dependency order once
     m_maxPeriods = validateProjectCalendar( plan );
-    m_calendar = plan.getDefaultCalendar();
+    Calendar calendar = plan.getDefaultCalendar();
+    // charge each date lookup to this run, including repeated visits when measuring the project span
+    m_calendar = countCalendarWork ? date -> visitCalendarDate( calendar, date ) : calendar;
+
     m_statesByTask = new IdentityHashMap<>( taskCount );
     m_orderedTasks = orderTasks( tasks, taskCount, m_statesByTask );
 
@@ -200,11 +218,33 @@ final class TaskDateCalculation
 
     // admit graph and calendar configuration work before any date searches
     m_calendarSearches = searches;
-    m_baseWork = (long) tasks.size() + edges + plan.getDayTypes().size() + m_calendar.getNormals().size()
-        + m_calendar.getExceptions().size();
+    m_baseWork = (long) tasks.size() + edges + plan.getDayTypes().size() + calendar.getNormals().size()
+        + calendar.getExceptions().size();
     if ( m_baseWork > MAX_CALENDAR_WORK )
       throw new IllegalArgumentException(
           "Scheduling preflight workload exceeds " + MAX_CALENDAR_WORK + " estimated visits" );
+  }
+
+  /*************************************** visitCalendarDate *************************************/
+  private DayType visitCalendarDate( Calendar calendar, Date date )
+  {
+    // stop further calendar work when the shared budget is spent
+    if ( m_remainingDates == 0 )
+    {
+      if ( m_calendarLimitReason == null )
+        m_calendarLimitReason = String.format( Locale.ROOT, "Calculation limit reached after %,d calendar date visits",
+            MAX_CALENDAR_WORK );
+      throw new TaskFailure( m_calendarLimitReason );
+    }
+    m_remainingDates--;
+    return calendar.getDayType( date );
+  }
+
+  /************************************ getCalendarLimitReason ***********************************/
+  String getCalendarLimitReason()
+  {
+    // report whether a calendar visit was refused during the attempt
+    return m_calendarLimitReason;
   }
 
   /**************************************** getTaskCount *****************************************/
@@ -216,28 +256,53 @@ final class TaskDateCalculation
   /***************************************** admitDates ******************************************/
   AdmittedCalculation<TaskTiming> admitDates( DateTime limit )
   {
-    return admit( limit, false, state -> state.m_timing );
+    // admit staging of task dates only
+    return admit( limit, false, 0, state -> state.m_timing );
   }
 
   /**************************************** admitResults *****************************************/
   AdmittedCalculation<Schedule.TaskResult> admitResults( DateTime limit )
   {
-    return admit( limit, true, this::calculateTaskResult );
+    // admit staging of dates, quantities and warnings for ordinary tasks
+    return admit( limit, true, 0, this::calculateTaskResult );
+  }
+
+  /************************************ admitResultsWithProject **********************************/
+  AdmittedCalculation<Schedule.TaskResult> admitResultsWithProject( DateTime limit )
+  {
+    // admit calculation of ordinary task results and the project duration measurement
+
+    // the project duration can span the whole admitted interval even for instantaneous tasks
+    return admit( limit, true, m_orderedTasks.isEmpty() ? 0 : 1, this::calculateTaskResult );
   }
 
   /******************************************* admit *********************************************/
-  private <T> AdmittedCalculation<T> admit( DateTime limit, boolean quantities, Function<TaskState, T> stageTask )
+  private <T> AdmittedCalculation<T> admit( DateTime limit, boolean quantities, int extraCalendarSearches,
+      Function<TaskState, T> stageTask )
   {
-    // task state is single-use, including when the previous pass stopped unexpectedly
+    // admit a single-use calculation after checking its horizon and applicable workload limit
     if ( m_calculationStarted )
       throw new IllegalStateException( "Date calculation has already started" );
 
     // keep horizon admission separate from input preflight; neither phase searches calendar dates
     m_admission = null;
     Objects.requireNonNull( limit, "limit" );
+    if ( !m_countCalendarWork )
+      checkEstimatedWork( limit, quantities, extraCalendarSearches );
+
+    // retain the checked horizon and measurement scope for the later pass
+    var admission = new AdmittedCalculation<>( limit, stageTask );
+    m_admission = admission;
+    return admission;
+  }
+
+  /************************************** checkEstimatedWork *************************************/
+  private void checkEstimatedWork( DateTime limit, boolean quantities, int extraCalendarSearches )
+  {
+    // check whether the supplied horizon can be searched within the estimated workload limit
     long limitMillis = limit.toSerialMilliseconds();
     long earliestMillis = limitMillis;
-    long searches = m_calendarSearches;
+    long searches = m_calendarSearches + extraCalendarSearches;
     for ( TaskState state : m_orderedTasks )
     {
       DateTime start = state.m_enteredStart == null ? m_planStart : state.m_enteredStart;
@@ -261,11 +326,6 @@ final class TaskDateCalculation
     if ( searches > 0 && days > ( MAX_CALENDAR_WORK - m_baseWork ) / searches / periodWork )
       throw new IllegalArgumentException( "Date calculation workload exceeds " + MAX_CALENDAR_WORK
           + " estimated visits; choose an earlier limit or fewer tasks" );
-
-    // retain the checked horizon and measurement scope for the later pass
-    var admission = new AdmittedCalculation<>( limit, stageTask );
-    m_admission = admission;
-    return admission;
   }
 
   /*********************************** validateProjectCalendar ***********************************/
@@ -412,32 +472,125 @@ final class TaskDateCalculation
   /************************************* calculateTaskResult *************************************/
   private Schedule.TaskResult calculateTaskResult( TaskState state )
   {
+    // combine staged timing with any measurable duration, work and warnings
     DateTime start = state.m_timing.getStart();
     DateTime normalFinish = state.m_timing.getEnd();
     DateTime finish = state.m_timing.getRoundedEnd();
     Unit unit = state.m_duration.getUnit();
     Double duration = null;
     if ( state.m_startValidated && finish != null )
-      duration = switch ( unit )
+      try
       {
-        case SECONDS -> m_calendar.workingMillisBetween( start, finish ) / 1_000.0;
-        case MINUTES -> m_calendar.workingMillisBetween( start, finish ) / 60_000.0;
-        case HOURS -> m_calendar.workingMillisBetween( start, finish ) / 3_600_000.0;
-        case DAYS -> m_calendar.equivalentDaysBetween( start, finish );
-        case WEEKS, MONTHS, YEARS -> null;
-      };
+        duration = switch ( unit )
+        {
+          case SECONDS -> m_calendar.workingMillisBetween( start, finish ) / 1_000.0;
+          case MINUTES -> m_calendar.workingMillisBetween( start, finish ) / 60_000.0;
+          case HOURS -> m_calendar.workingMillisBetween( start, finish ) / 3_600_000.0;
+          case DAYS -> m_calendar.equivalentDaysBetween( start, finish );
+          case WEEKS, MONTHS, YEARS -> null;
+        };
+      }
+      catch ( TaskFailure failure )
+      {
+        // keep completed dates and warnings when only the duration measurement ran out of visits
+        state.m_failure = failure;
+      }
 
     // assignment absence proves both work measures are zero even when dates remain unavailable
     var values = new TaskCalculatedValues( duration, duration == null ? null : unit, 0.0, 0.0 );
-    boolean zeroWork = state.m_startValidated && normalFinish != null
+    return new Schedule.TaskResult( state.m_timing, values,
+        calculateWarnings( state.m_startValidated ? start : null, normalFinish, finish, state.m_deadline ) );
+  }
+
+  /************************************* calculateProjectResult **********************************/
+  Schedule.TaskResult calculateProjectResult( DateTime limit, TimeSpan rounding, DateTime deadline )
+  {
+    // derive the project span and quantities from the staged ordinary tasks
+    DateTime start = null;
+    DateTime normalFinish = null;
+    boolean missingStart = false;
+    boolean missingFinish = false;
+    for ( TaskState state : m_orderedTasks )
+    {
+      // a retained fixed input may be visible even when its scheduling bounds failed
+      DateTime taskStart = state.m_timing.getStart();
+      if ( !state.m_startValidated )
+        missingStart = true;
+      else if ( start == null || taskStart.toSerialMilliseconds() < start.toSerialMilliseconds() )
+        start = taskStart;
+
+      // use child scheduled finishes so project rounding is applied to the rounded child span
+      DateTime taskFinish = state.m_timing.getRoundedEnd();
+      if ( taskFinish == null )
+        missingFinish = true;
+      else if ( normalFinish == null || taskFinish.toSerialMilliseconds() > normalFinish.toSerialMilliseconds() )
+        normalFinish = taskFinish;
+    }
+
+    String startStatus = null;
+    String endStatus = null;
+    if ( missingStart )
+    {
+      start = null;
+      startStatus = "Project requires all task starts to be validated";
+    }
+    if ( missingFinish )
+    {
+      normalFinish = null;
+      endStatus = "Project requires all scheduled task finishes";
+    }
+    if ( m_orderedTasks.isEmpty() )
+    {
+      startStatus = "Project has no scheduled tasks";
+      endStatus = startStatus;
+    }
+
+    DateTime finish = null;
+    if ( normalFinish != null )
+    {
+      try
+      {
+        DateTime rounded = EndRounding.roundUp( normalFinish, rounding );
+        if ( rounded.toSerialMilliseconds() <= limit.toSerialMilliseconds() )
+          finish = rounded;
+        else
+          endStatus = "Project rounded finish " + rounded + " is after calculation limit " + limit;
+      }
+      catch ( ArithmeticException failure )
+      {
+        endStatus = "Project rounded finish exceeds the stored date range";
+      }
+    }
+
+    // measure the project span in equivalent days, independent of the stored ordinary target
+    Double duration = null;
+    if ( start != null && finish != null )
+      try
+      {
+        duration = m_calendar.equivalentDaysBetween( start, finish );
+      }
+      catch ( TaskFailure failure )
+      {
+        // the visit limit has recorded the partial reason; keep both validated project dates
+      }
+    var values = new TaskCalculatedValues( duration, duration == null ? null : Unit.DAYS, 0.0, 0.0 );
+    var timing = new TaskTiming( start, normalFinish, startStatus, endStatus, finish );
+    return new Schedule.TaskResult( timing, values, calculateWarnings( start, normalFinish, finish, deadline ) );
+  }
+
+  /*************************************** calculateWarnings *************************************/
+  private static Set<TaskWarning> calculateWarnings( DateTime start, DateTime normalFinish, DateTime finish,
+      DateTime deadline )
+  {
+    // report zero work and missed deadlines for the known date bounds
+    boolean zeroWork = start != null && normalFinish != null
         && normalFinish.toSerialMilliseconds() > start.toSerialMilliseconds();
-    boolean deadlineExceeded = finish != null && state.m_deadline != null
-        && finish.toSerialMilliseconds() > state.m_deadline.toSerialMilliseconds();
-    Set<TaskWarning> warnings = zeroWork && deadlineExceeded
-        ? Set.of( TaskWarning.ZERO_WORK, TaskWarning.DEADLINE_EXCEEDED )
-        : zeroWork ? Set.of( TaskWarning.ZERO_WORK )
-            : deadlineExceeded ? Set.of( TaskWarning.DEADLINE_EXCEEDED ) : Set.of();
-    return new Schedule.TaskResult( state.m_timing, values, warnings );
+    boolean deadlineExceeded = finish != null && deadline != null
+        && finish.toSerialMilliseconds() > deadline.toSerialMilliseconds();
+    if ( zeroWork )
+      return deadlineExceeded ? Set.of( TaskWarning.ZERO_WORK, TaskWarning.DEADLINE_EXCEEDED )
+          : Set.of( TaskWarning.ZERO_WORK );
+    return deadlineExceeded ? Set.of( TaskWarning.DEADLINE_EXCEEDED ) : Set.of();
   }
 
   /************************************* calculateTaskStart **************************************/
@@ -501,10 +654,10 @@ final class TaskDateCalculation
         throw new TaskFailure( "Task " + state.m_taskNumber + ": " + failure.getMessage(), failure );
       }
     }
+    else if ( state.m_durationMillis >= 0 )
+      candidateFinish = m_calendar.advanceWorkingMillis( start, state.m_durationMillis, Direction.FORWARD, limit );
     else
-      candidateFinish = state.m_durationMillis >= 0
-          ? m_calendar.advanceWorkingMillis( start, state.m_durationMillis, Direction.FORWARD, limit )
-          : ElapsedDateShift.shift( start, state.m_duration );
+      candidateFinish = ElapsedDateShift.shift( start, state.m_duration );
     if ( candidateFinish == null || candidateFinish.toSerialMilliseconds() > limit.toSerialMilliseconds() )
       throw new TaskFailure(
           "Task " + state.m_taskNumber + ": duration target was not reached by calculation limit " + limit );

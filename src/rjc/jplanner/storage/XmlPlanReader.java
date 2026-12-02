@@ -50,6 +50,8 @@ public final class XmlPlanReader
   /******************************************** read *********************************************/
   public Plan read( XMLStreamReader xml ) throws Exception
   {
+    // read plan inputs and any retained schedule into a new plan
+
     // reader must be positioned on the plan-data start element
     if ( !xml.isStartElement() || !xml.getLocalName().equals( XmlLabels.XML_PLAN_DATA ) )
       throw new IOException( "XML reader is not positioned on '" + XmlLabels.XML_PLAN_DATA + "'" );
@@ -67,6 +69,7 @@ public final class XmlPlanReader
     // plan-level attributes (title, default start, format strings etc.) sit on this start element
     processPlanAttributes();
 
+    boolean scheduleRead = false;
     // process known sections; invalid day references or task structure must abort the load
     while ( m_xml.hasNext() )
     {
@@ -77,7 +80,8 @@ public final class XmlPlanReader
       {
         if ( m_plan.getTasks().isEmpty() )
           throw new IOException( "Missing tasks-data containing project task 0" );
-        finishLoad();
+        if ( !scheduleRead )
+          finishLoad();
         return m_plan;
       }
 
@@ -86,6 +90,22 @@ public final class XmlPlanReader
         continue;
 
       String section = m_xml.getLocalName();
+      if ( scheduleRead )
+        throw new IOException( "Schedule results must be the last plan section" );
+      if ( section.equals( XmlScheduleResults.SECTION ) )
+      {
+        finishLoad();
+        try
+        {
+          XmlScheduleResults.read( m_plan, m_xml );
+        }
+        catch ( Exception exception )
+        {
+          throw new IOException( "Invalid schedule results: " + exception.getMessage(), exception );
+        }
+        scheduleRead = true;
+        continue;
+      }
 
       try
       {

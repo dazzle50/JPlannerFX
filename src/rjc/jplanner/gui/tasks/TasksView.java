@@ -55,9 +55,9 @@ import rjc.table.view.editor.EditorText;
 
 public class TasksView extends TableView
 {
-  private final TasksViewInput     m_input;         // input safeguards and selection targeting for this view
-  private final TasksRowVisibility m_rowVisibility; // independent collapse and manual hiding state
-  private final Tooltip            m_timingTooltip; // full explanation for the hovered task date
+  private final TasksViewInput     m_input;           // input safeguards and selection targeting for this view
+  private final TasksRowVisibility m_rowVisibility;   // independent collapse and manual hiding state
+  private final Tooltip            m_scheduleTooltip; // scheduling details for the cell under the pointer
 
   /**************************************** constructor ******************************************/
   public TasksView( TableData data, String name )
@@ -72,23 +72,24 @@ public class TasksView extends TableView
     m_rowVisibility = new TasksRowVisibility( this, m_input );
 
     // keep date values available to editors and undo while showing explanations through the drawer
-    m_timingTooltip = new Tooltip();
-    m_timingTooltip.setWrapText( true );
-    m_timingTooltip.setMaxWidth( 400 );
-    getCanvas().getOverlay().addEventFilter( MouseEvent.MOUSE_MOVED, this::updateTimingTooltip );
-    getCanvas().getOverlay().addEventFilter( ScrollEvent.SCROLL, event -> setTimingTooltip( null ) );
+    m_scheduleTooltip = new Tooltip();
+    m_scheduleTooltip.setWrapText( true );
+    m_scheduleTooltip.setMaxWidth( 400 );
+    getCanvas().getOverlay().addEventFilter( MouseEvent.MOUSE_MOVED, this::updateScheduleTooltip );
+    getCanvas().getOverlay().addEventFilter( ScrollEvent.SCROLL, event -> setScheduleTooltip( null ) );
     var weakView = new WeakReference<>( this );
     data.addListener( ( sender, message ) ->
     {
       var view = weakView.get();
       if ( view != null )
-        view.setTimingTooltip( null );
+        view.setScheduleTooltip( null );
     } );
   }
 
-  /************************************* updateTimingTooltip *************************************/
-  private void updateTimingTooltip( MouseEvent event )
+  /************************************ updateScheduleTooltip *************************************/
+  private void updateScheduleTooltip( MouseEvent event )
   {
+    // look up the scheduling details for the task cell under the pointer
     var point = sceneToLocal( event.getSceneX(), event.getSceneY() );
     int column = getColumnIndex( (int) point.getX() );
     int row = getRowIndex( (int) point.getY() );
@@ -97,27 +98,26 @@ public class TasksView extends TableView
         && point.getY() < getCanvas().getHeight() && column >= 0 && column < getColumnsAxis().getCount() && row >= 0
         && row < getRowsAxis().getCount() )
     {
-      var cell = (TasksCellDrawer) getCellDrawer();
-      cell.setIndex( this, column, row );
-      cell.getValueVisual();
-      text = cell.getTimingStatus();
+      text = TasksCellDrawer.getScheduleTooltip( (TasksData) getData(), getColumnsAxis().getDataIndex( column ),
+          getRowsAxis().getDataIndex( row ) );
     }
 
-    setTimingTooltip( text );
+    setScheduleTooltip( text );
   }
 
-  /************************************** setTimingTooltip ***************************************/
-  private void setTimingTooltip( String text )
+  /************************************* setScheduleTooltip ***************************************/
+  private void setScheduleTooltip( String text )
   {
-    if ( Objects.equals( text, m_timingTooltip.getText() ) )
+    // show scheduling details only when there is text for the current cell
+    if ( Objects.equals( text, m_scheduleTooltip.getText() ) )
       return;
 
     // uninstall on ordinary cells so hovering them cannot open an empty tooltip
-    m_timingTooltip.hide();
-    Tooltip.uninstall( getCanvas().getOverlay(), m_timingTooltip );
-    m_timingTooltip.setText( text );
+    m_scheduleTooltip.hide();
+    Tooltip.uninstall( getCanvas().getOverlay(), m_scheduleTooltip );
+    m_scheduleTooltip.setText( text );
     if ( text != null && !text.isBlank() )
-      Tooltip.install( getCanvas().getOverlay(), m_timingTooltip );
+      Tooltip.install( getCanvas().getOverlay(), m_scheduleTooltip );
   }
 
   /******************************************** reset ********************************************/

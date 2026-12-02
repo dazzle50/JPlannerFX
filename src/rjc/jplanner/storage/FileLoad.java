@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 
 import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 
@@ -45,27 +46,31 @@ public class FileLoad
   /***************************************** constructor *****************************************/
   public FileLoad( PlanContext context, File file )
   {
+    // read and validate a saved plan before replacing the open plan
     Utils.trace( "Starting to read '" + file.getPath() + "'" );
 
     try ( var input = Files.newInputStream( file.toPath() ) )
     {
       // open file as XML stream
       var factory = XMLInputFactory.newInstance();
+      factory.setProperty( XMLInputFactory.SUPPORT_DTD, false );
+      factory.setProperty( XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false );
       m_xml = factory.createXMLStreamReader( input );
 
       // check file is a valid JPlannerFX XML file and process its attributes
       processJPlanner();
 
-      // process plan-data part of XML file
+      // validate the whole document before replacing the current plan
       var newPlan = processPlan();
+      while ( m_xml.hasNext() )
+        m_xml.next();
+
       newPlan.setFilename( file.getName() );
       newPlan.setFileLocation( file.getCanonicalFile().getParentFile().getPath() );
       newPlan.setSavedBy( m_savedBy );
       newPlan.setSavedWhen( m_savedWhen );
+      context.getGui().closePlanWindows();
       context.replacePlan( newPlan );
-
-      // process display-data part of XML file
-      processGUI();
 
       context.getStatus().update( Level.INFO, "Opened '" + file.getPath() + "'" );
       Utils.trace( "Successfully read '" + file.getPath() + "'", newPlan );
@@ -85,8 +90,9 @@ public class FileLoad
   /*************************************** processJPlanner ***************************************/
   private void processJPlanner() throws Exception
   {
-    // find and process the XML document wrapper
-    findElementStart( XmlLabels.XML_JPLANNER );
+    // validate the document root and read its save metadata
+    if ( m_xml.nextTag() != XMLStreamConstants.START_ELEMENT || !XmlLabels.XML_JPLANNER.equals( m_xml.getLocalName() ) )
+      throw new IOException( "Expected document root '" + XmlLabels.XML_JPLANNER + "'" );
 
     // document-level attributes include format version and compatibility information
     for ( int i = 0; i < m_xml.getAttributeCount(); i++ )
@@ -115,41 +121,39 @@ public class FileLoad
   /***************************************** processPlan *****************************************/
   private Plan processPlan() throws Exception
   {
-    // position reader on plan-data and delegate its complete contents to the mapper
-    findElementStart( XmlLabels.XML_PLAN_DATA );
-    return new XmlPlanReader().read( m_xml );
+    // read one direct plan-data element and ignore unused sections such as display data
+    Plan plan = null;
+    while ( m_xml.nextTag() == XMLStreamConstants.START_ELEMENT )
+    {
+      if ( XmlLabels.XML_PLAN_DATA.equals( m_xml.getLocalName() ) )
+      {
+        if ( plan != null )
+          throw new IOException( "Duplicate plan-data section" );
+        plan = new XmlPlanReader().read( m_xml );
+      }
+      else
+        skipSection();
+    }
+    if ( plan == null )
+      throw new IOException( "Missing plan-data section" );
+    return plan;
   }
 
-  /***************************************** processGUI ******************************************/
-  private void processGUI() throws Exception
+  /***************************************** skipSection *****************************************/
+  private void skipSection() throws XMLStreamException
   {
-    // position reader on display-data and ..... TODO
-    try
+    // consume the current XML section through its matching closing tag
+    int depth = 1;
+    while ( depth != 0 )
     {
-      findElementStart( XmlLabels.XML_DISPLAY_DATA );
+      switch ( m_xml.next() )
+      {
+        case XMLStreamConstants.START_ELEMENT -> depth++;
+        case XMLStreamConstants.END_ELEMENT -> depth--;
+        default -> {
+        }
+      }
     }
-    catch ( IOException exception )
-    {
-      // display data is optional, so if not found, do nothing
-      Utils.trace( "Display data not found" );
-      return;
-    }
-
-    Utils.trace( "Processing display data NOT YET IMPLEMENTED" );
-  }
-
-  /************************************** findElementStart ***************************************/
-  private void findElementStart( String element ) throws Exception
-  {
-    // move forward until the requested document-level element is found
-    while ( m_xml.hasNext() )
-    {
-      m_xml.next();
-      if ( m_xml.isStartElement() && m_xml.getLocalName().equals( element ) )
-        return;
-    }
-
-    throw new IOException( "Failed to find element '" + element + "'" );
   }
 
   /*************************************** closeXmlReader ****************************************/

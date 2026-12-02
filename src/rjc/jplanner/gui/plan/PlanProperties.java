@@ -72,6 +72,7 @@ public class PlanProperties extends ScrollPane
   private final DateTimeField        m_defaultStart        = new DateTimeField();
   private final ExpandingField       m_actualStart         = new ExpandingField();
   private final ExpandingField       m_end                 = new ExpandingField();
+  private final ExpandingField       m_schedule            = new ExpandingField();                                      // retained schedule outcome
   private final ChooseCalendar       m_defaultCalendar;
   private final TimeSpanField        m_defaultEndRounding  = new TimeSpanField();                                       // rounding copied into new tasks
   private final ExpandingField       m_dateTimeFormat      = new ExpandingField();
@@ -275,6 +276,7 @@ public class PlanProperties extends ScrollPane
     addRow( m_grid, row++, "Default start", m_defaultStart, false );
     addRow( m_grid, row++, "Actual start", m_actualStart, true );
     addRow( m_grid, row++, "End", m_end, true );
+    addRow( m_grid, row++, "Schedule", m_schedule, true );
     addRow( m_grid, row++, "Default calendar", m_defaultCalendar, false );
     addRow( m_grid, row++, "Default rounding", m_defaultEndRounding, false );
     addRow( m_grid, row++, "Date-time format", m_dateTimeFormat, false );
@@ -533,6 +535,13 @@ public class PlanProperties extends ScrollPane
     displayDateTime( m_actualStart, m_plan.getEarliestTaskStart() );
     displayDateTime( m_end, m_plan.getLatestTaskEnd() );
     displayDateTime( m_savedWhen, m_plan.getSavedWhen() );
+    String schedule = switch ( m_plan.getScheduleOutcome() )
+    {
+      case NONE -> "Not scheduled";
+      case COMPLETE -> "Complete";
+      case PARTIAL -> "Partial: " + m_plan.getScheduleReason();
+    };
+    m_schedule.setText( m_plan.isScheduleOutOfDate() ? "Out of date · " + schedule : schedule );
 
     // update the gui "number of" pane
     m_numberOf.redraw();

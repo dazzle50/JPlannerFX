@@ -23,6 +23,8 @@ import java.util.Objects;
 import java.util.Set;
 
 import rjc.jplanner.plan.Plan;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
+import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
@@ -71,6 +73,100 @@ public final class Schedule
       Utils.trace( "SCHEDULE PREFLIGHT failed", failure.getClass().getSimpleName(), failure.getMessage() );
       throw failure;
     }
+  }
+
+  /******************************************** apply ********************************************/
+  public static void apply( Plan plan )
+  {
+    // apply the automatic run with a shared visit budget and the stored date range as its outer limit
+    apply( plan, DateTime.MAX_VALUE, new TaskDateCalculation( plan, true ) );
+  }
+
+  /****************************************** schedule *******************************************/
+  // synchronous applied attempt; callers must serialize model edits until publication completes.
+  public static void schedule( Plan plan, DateTime limit )
+  {
+    // apply an attempt within the caller's inclusive horizon after workload admission
+    apply( plan, limit, new TaskDateCalculation( plan ) );
+  }
+
+  /******************************************** apply ********************************************/
+  private static void apply( Plan plan, DateTime limit, TaskDateCalculation calculation )
+  {
+    // admit the run, calculate new results and publish one coherent attempt
+    Utils.trace( "SCHEDULE begin", "limit=", limit );
+
+    // reject unsupported inputs or workload before discarding the previous result
+    Task project = plan.getTask( 0 );
+    if ( project.getValue( Task.FIELD.Resources.ordinal() ) != null )
+      throw new IllegalArgumentException( "Project resource assignments are not supported in scheduling" );
+    var predecessors = project.getPredecessors();
+    if ( predecessors != null && predecessors.size() > 0 )
+      throw new IllegalArgumentException( "Project predecessors are not supported in scheduling" );
+    var rounding = TimeSpan.parse( project.getValue( Task.FIELD.Rounding.ordinal() ) );
+    if ( rounding != null && rounding.getNumber() <= 0 )
+      throw new IllegalArgumentException( "Project end rounding must be positive or absent" );
+    var deadline = (DateTime) project.getValue( Task.FIELD.Deadline.ordinal() );
+    var admission = calculation.admitResultsWithProject( limit );
+
+    try
+    {
+      plan.resetCalculatedResults();
+      var staged = admission.calculate();
+      TaskResult projectResult = calculation.calculateProjectResult( limit, rounding, deadline );
+
+      // report a plan-wide stop ahead of local failures, which remain visible on the affected tasks
+      String reason = calculation.getCalendarLimitReason();
+      if ( reason == null && staged.firstFailure() != null )
+        reason = staged.firstFailure().getMessage();
+      if ( reason == null && calculation.getTaskCount() > 0 && projectResult.timing().getRoundedEnd() == null )
+        reason = projectResult.timing().getEndStatus();
+
+      // staged ordinary results are bound to the task identities captured during preflight
+      for ( var entry : staged.results().entrySet() )
+      {
+        Task task = entry.getKey();
+        TaskResult result = entry.getValue();
+        task.setTiming( result.timing() );
+        task.setCalculatedValues( result.values() );
+        task.setWarnings( result.warnings() );
+      }
+      plan.getTasks().setProjectTiming( projectResult.timing() );
+      project.setCalculatedValues( projectResult.values() );
+      project.setWarnings( projectResult.warnings() );
+
+      // advertise the result only after all calculated fields and the empty allocation store are in place
+      plan.setScheduleOutcome( reason == null ? ScheduleOutcome.COMPLETE : ScheduleOutcome.PARTIAL, reason );
+      Utils.trace( "SCHEDULE applied", "tasks=", staged.results().size(), plan.getScheduleOutcome(), reason );
+    }
+    catch ( RuntimeException failure )
+    {
+      abort( plan, failure );
+      throw failure;
+    }
+  }
+
+  /******************************************** abort ********************************************/
+  private static void abort( Plan plan, RuntimeException failure )
+  {
+    // clear results left by an unexpected failure and record whether cleanup succeeded
+    String reason = "Scheduling aborted: " + failure;
+    boolean cleanupFailed = false;
+    try
+    {
+      plan.resetCalculatedResults();
+    }
+    catch ( RuntimeException cleanup )
+    {
+      if ( cleanup != failure )
+        failure.addSuppressed( cleanup );
+      cleanupFailed = true;
+      plan.setAllocations( AllocationStore.empty() );
+      reason += "; cleanup failed and remaining results are untrusted";
+    }
+    plan.setScheduleOutcome( ScheduleOutcome.PARTIAL, reason );
+    if ( cleanupFailed )
+      plan.markScheduleOutOfDate();
   }
 
   /**************************************** stageTaskDates ***************************************/

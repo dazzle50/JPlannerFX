@@ -182,6 +182,8 @@ public class MainWindow extends Scene
   /************************************ confirmUnsavedChanges ************************************/
   public boolean confirmUnsavedChanges( String title, String header )
   {
+    // confirm whether the caller can proceed after checking for unsaved inputs and schedule results
+
     // modal dialogs run a nested event loop; ignore New and Exit requests until this confirmation finishes
     if ( m_confirmingUnsavedChanges )
       return false;
@@ -191,7 +193,7 @@ public class MainWindow extends Scene
     {
       // commit active edits before checking cleanliness, including keyboard-triggered actions
       finishEditing();
-      if ( m_context.getUndoStack().isClean() )
+      if ( m_context.isClean() )
         return true;
 
       // keep asking after an unsuccessful save; fresh dialogs do not retain the previous result

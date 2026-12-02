@@ -20,32 +20,36 @@ package rjc.jplanner.commands;
 
 import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.gui.tasks.TasksData;
+import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Task.FIELD;
 import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.plan.tasks.TaskType;
-import rjc.jplanner.plan.tasks.Tasks;
+import rjc.table.data.types.DateTime;
 import rjc.table.undo.IUndoCommand;
 
 /*************************************************************************************************/
-/********************** Undo command for a task type and its timing details **********************/
+/*********************** Undo command for a task type and its fixed inputs ***********************/
 /*************************************************************************************************/
 
 public final class CommandTaskSetType implements IUndoCommand
 {
   private final TasksData  m_data;      // task table to update and notify
-  private final Tasks      m_tasks;     // task collection captured from the original plan context
+  private final Plan       m_plan;      // owning plan whose results are discarded on replay
   private final int        m_dataRow;   // original model position
   private final Task       m_task;      // same task object throughout history
-  private final TaskType   m_oldType;   // task type before editing
-  private final TaskType   m_newType;   // task type after editing
-  private final TaskTiming m_oldTiming; // exact timing before editing
-  private final TaskTiming m_newTiming; // exact timing after editing
-  private final boolean    m_valid;     // initial execution changed the task type
+  private final TypeInputs m_oldInputs; // type and fixed dates before conversion
+  private final TypeInputs m_newInputs; // type and fixed dates adopted by the initial conversion
+
+  // only the dates fixed by this type belong in input history
+  private record TypeInputs( TaskType type, DateTime start, DateTime end )
+  {
+  }
 
   /**************************************** constructor ******************************************/
   public CommandTaskSetType( TasksData data, int dataRow, TaskType type )
   {
+    // convert once and capture the fixed inputs on either side for history
     if ( data == null )
       throw new IllegalArgumentException( "Task data must not be null" );
 
@@ -56,35 +60,51 @@ public final class CommandTaskSetType implements IUndoCommand
 
     m_data = data;
     m_dataRow = dataRow;
-    m_tasks = ( (PlanContext) data.getUserData() ).getPlan().getTasks();
-    m_task = m_tasks.get( dataRow );
-    m_oldType = m_task.getTaskType();
-    m_newType = type;
-    m_oldTiming = m_task.getTiming();
-    m_valid = m_oldType != m_newType;
-
-    // apply normal status-clearing rules once; unchanged choices must not touch data or history
-    if ( m_valid )
+    m_plan = ( (PlanContext) data.getUserData() ).getPlan();
+    m_task = m_plan.getTask( dataRow );
+    m_oldInputs = captureInputs();
+    if ( m_oldInputs.type() == type )
     {
-      problem = m_data.setValue( FIELD.Type.ordinal(), m_dataRow, m_newType );
-      if ( problem != null )
-        throw new IllegalArgumentException( problem );
+      m_newInputs = m_oldInputs;
+      return;
     }
-    m_newTiming = m_task.getTiming();
+
+    // let the initial conversion adopt dates that become fixed before it discards any schedule
+    problem = m_data.setValue( FIELD.Type.ordinal(), m_dataRow, type );
+    if ( problem != null )
+      throw new IllegalArgumentException( problem );
+    m_newInputs = captureInputs();
+  }
+
+  /**************************************** captureInputs ****************************************/
+  private TypeInputs captureInputs()
+  {
+    // capture exact entered dates, including missing values and stored midnight notation
+    TaskType type = m_task.getTaskType();
+    TaskTiming timing = m_task.getTiming();
+    DateTime start = type.hasFixedStart() ? timing.getStart() : null;
+    DateTime end = type.hasFixedEnd() ? timing.getEnd() : null;
+    return new TypeInputs( type, start, end );
   }
 
   /******************************************* apply *********************************************/
-  private void apply( TaskType type, TaskTiming timing )
+  private void apply( TypeInputs inputs )
   {
-    if ( !m_valid )
+    // restore a saved type and its fixed dates, then discard calculated results before notifying views
+    if ( !isValid() )
       return;
 
     // linear history restores model positions before replay; never update another row's task
-    if ( m_dataRow >= m_tasks.size() || m_tasks.get( m_dataRow ) != m_task )
+    if ( m_dataRow >= m_plan.getTasks().size() || m_plan.getTask( m_dataRow ) != m_task )
       throw new IllegalStateException( "Task type history no longer matches the plan" );
 
-    // restore both saved values before notifying views so they cannot observe a partial restoration
-    m_task.restoreTypeAndTiming( type, timing );
+    // install only inputs so replay cannot re-adopt dates produced by a later schedule
+    m_task.restoreTypeAndTiming( inputs.type(), new TaskTiming( inputs.start(), inputs.end(), null, null, null ) );
+    if ( m_plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
+      m_plan.resetCalculatedResults();
+    else
+      m_task.resetCalculatedResults( false );
+
     m_data.signalRowChanged( m_dataRow );
   }
 
@@ -92,27 +112,31 @@ public final class CommandTaskSetType implements IUndoCommand
   @Override
   public void redo()
   {
-    apply( m_newType, m_newTiming );
+    // restore the type and fixed dates adopted by the initial conversion
+    apply( m_newInputs );
   }
 
   /******************************************* undo **********************************************/
   @Override
   public void undo()
   {
-    apply( m_oldType, m_oldTiming );
+    // restore the original type and its fixed dates
+    apply( m_oldInputs );
   }
 
   /******************************************* isValid *******************************************/
   @Override
   public boolean isValid()
   {
-    return m_valid;
+    // add only genuine type changes to history
+    return m_oldInputs.type() != m_newInputs.type();
   }
 
   /******************************************** text *********************************************/
   @Override
   public String text()
   {
-    return "Task " + m_dataRow + " type = " + m_newType;
+    // describe the conversion recorded in history
+    return "Task " + m_dataRow + " type = " + m_newInputs.type();
   }
 }

@@ -33,7 +33,8 @@ public class Task
 {
   private String               m_title;            // free text title
   private TimeSpan             m_duration;         // duration of task
-  private TaskTiming           m_timing;           // task dates and explanations for unavailable dates
+  private TaskTiming           m_timing;           // current task dates and explanations for unavailable dates
+  private TaskTiming           m_retainedTiming;   // published dates before subsequent fixed-input edits
   private TimeSpan             m_work;             // work effort for task
   private Predecessors         m_predecessors;     // task predecessors
   private TaskResources        m_resources;        // resources allocated to task
@@ -88,20 +89,65 @@ public class Task
     return m_timing;
   }
 
+  /*************************************** getRetainedTiming *************************************/
+  public TaskTiming getRetainedTiming()
+  {
+    // use the published timing when available, including after edits to fixed inputs
+    return m_retainedTiming == null ? m_timing : m_retainedTiming;
+  }
+
+  /*************************************** getDisplayStart ***************************************/
+  public DateTime getDisplayStart()
+  {
+    // use the retained start for the schedule view when its validation succeeded
+    TaskTiming timing = getRetainedTiming();
+    return timing.getStartStatus() == null ? timing.getStart() : null;
+  }
+
+  /**************************************** getDisplayEnd ****************************************/
+  public DateTime getDisplayEnd()
+  {
+    // use the retained rounded finish, or the normal finish if no failure was recorded
+    TaskTiming timing = getRetainedTiming();
+    return timing.getEndStatus() == null && timing.getRoundedEnd() == null ? timing.getEnd() : timing.getRoundedEnd();
+  }
+
   /****************************************** setTiming ******************************************/
   public void setTiming( TaskTiming timing )
   {
+    // publish calculated dates while preserving the task's fixed inputs
     Objects.requireNonNull( timing, "timing" );
 
     // scheduling must preserve entered dates; user edits and undo use setValue instead
-    boolean fixedStart = m_type == TaskType.START_ON_DURATION || m_type == TaskType.START_ON_WORK
-        || m_type == TaskType.FIXED_PERIOD;
-    if ( fixedStart && !Objects.equals( m_timing.getStart(), timing.getStart() ) )
+    if ( m_type.hasFixedStart() && !Objects.equals( m_timing.getStart(), timing.getStart() ) )
       throw new IllegalArgumentException( "Scheduling cannot change an entered start" );
-    if ( m_type == TaskType.FIXED_PERIOD && !Objects.equals( m_timing.getEnd(), timing.getEnd() ) )
+    if ( m_type.hasFixedEnd() && !Objects.equals( m_timing.getEnd(), timing.getEnd() ) )
       throw new IllegalArgumentException( "Scheduling cannot change an entered end" );
 
     m_timing = timing;
+    m_retainedTiming = timing;
+  }
+
+  /*************************************** restoreStaleTiming ************************************/
+  public void restoreStaleTiming( TaskTiming timing )
+  {
+    // restore cached dates alongside the fixed inputs already read from task data
+    TaskTiming current = Objects.requireNonNull( timing, "timing" );
+    if ( m_type.hasFixedStart() )
+      current = current.withStart( m_timing.getStart() );
+    if ( m_type.hasFixedEnd() )
+      current = current.withEnd( m_timing.getEnd() );
+
+    m_timing = current;
+    m_retainedTiming = timing;
+  }
+
+  /*************************************** setDerivedTiming **************************************/
+  void setDerivedTiming( TaskTiming timing )
+  {
+    // publish summary dates independently of the stored ordinary type's fixed inputs
+    m_timing = Objects.requireNonNull( timing, "timing" );
+    m_retainedTiming = timing;
   }
 
   /************************************* getCalculatedValues *************************************/
@@ -132,24 +178,33 @@ public class Task
   /************************************ resetCalculatedResults ***********************************/
   public void resetCalculatedResults( boolean summary )
   {
+    // clear a task's calculated fields while preserving inputs fixed by its role and type
+
     // project and summary dates are derived even when the stored ordinary type normally fixes them
-    boolean fixedEnd = !summary && m_type == TaskType.FIXED_PERIOD;
-    boolean fixedStart = !summary
-        && ( m_type == TaskType.START_ON_DURATION || m_type == TaskType.START_ON_WORK || fixedEnd );
-    m_timing = m_timing.withoutCalculatedDates( fixedStart, fixedEnd );
+    m_timing = m_timing.withoutCalculatedDates( !summary && m_type.hasFixedStart(), !summary && m_type.hasFixedEnd() );
+    m_retainedTiming = null;
     m_calculatedValues = TaskCalculatedValues.empty();
     m_warnings = Set.of();
     m_cost = null;
   }
 
+  /************************************* restoreOutlineInputs ************************************/
+  public void restoreOutlineInputs( boolean summary, DateTime start, DateTime end )
+  {
+    // restore the destination role's fixed dates and clear all calculated fields
+    m_timing = new TaskTiming( start, end, null, null, null );
+    resetCalculatedResults( summary );
+  }
+
   /************************************ restoreTypeAndTiming *************************************/
   public void restoreTypeAndTiming( TaskType type, TaskTiming timing )
   {
-    // validate both values before restoring history without repeating type-transition status clearing
+    // restore task history without repeating type-transition status clearing
     Objects.requireNonNull( type, "type" );
     Objects.requireNonNull( timing, "timing" );
     m_type = type;
     m_timing = timing;
+    m_retainedTiming = null;
   }
 
   /***************************************** getPriority *****************************************/
@@ -288,16 +343,14 @@ public class Task
           if ( commit )
           {
             // discard scheduling explanations only for dates that become fixed
-            boolean wasFixedStart = m_type == TaskType.START_ON_DURATION || m_type == TaskType.START_ON_WORK
-                || m_type == TaskType.FIXED_PERIOD;
-            boolean fixedStart = type == TaskType.START_ON_DURATION || type == TaskType.START_ON_WORK
-                || type == TaskType.FIXED_PERIOD;
-            boolean clearStart = fixedStart && !wasFixedStart;
-            boolean clearEnd = type == TaskType.FIXED_PERIOD && m_type != TaskType.FIXED_PERIOD;
+            boolean clearStart = type.hasFixedStart() && !m_type.hasFixedStart();
+            boolean clearEnd = type.hasFixedEnd() && !m_type.hasFixedEnd();
             if ( clearStart || clearEnd )
               m_timing = new TaskTiming( m_timing.getStart(), m_timing.getEnd(),
                   clearStart ? null : m_timing.getStartStatus(), clearEnd ? null : m_timing.getEndStatus(),
                   m_timing.getRoundedEnd() );
+            if ( m_type != type )
+              m_retainedTiming = null;
             m_type = type;
           }
           return null;

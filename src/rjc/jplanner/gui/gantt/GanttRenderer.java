@@ -145,6 +145,7 @@ class GanttRenderer
   /***************************************** layoutTasks *****************************************/
   private List<TaskBar> layoutTasks( double plotTop )
   {
+    // map task dates and table row positions to Gantt bars and milestones
     var rows = m_view.getRowsAxis();
     var data = (TasksData) m_view.getData();
     var tasks = m_plan.getTasks();
@@ -159,10 +160,11 @@ class GanttRenderer
       if ( rowHeight <= 4 || dataRow <= 0 || data.getValue( FIELD.Title.ordinal(), dataRow ) == null )
         continue;
 
-      // use stored schedule dates rather than editable duration inputs that may have changed
-      Object startValue = data.getValue( FIELD.Start.ordinal(), dataRow );
-      Object endValue = data.getValue( FIELD.End.ordinal(), dataRow );
-      if ( !( startValue instanceof DateTime start ) || !( endValue instanceof DateTime end ) )
+      // draw only usable endpoints; an entered start may be visible in the table despite a conflict
+      Task task = tasks.get( dataRow );
+      DateTime start = task.getDisplayStart();
+      DateTime end = task.getDisplayEnd();
+      if ( start == null || end == null )
         continue;
 
       // compare timeline values before scaling, including equivalent 24:00 and next-day 00:00
@@ -185,8 +187,7 @@ class GanttRenderer
       // keep diamond tips and their dependency strokes on the same sharp half-pixel centre
       double barY = milestone ? Math.floor( y + rowHeight / 2.0 ) + 0.5 - barHeight / 2.0
           : Math.floor( y + ( rowHeight - barHeight ) / 2.0 );
-      bars.add(
-          new TaskBar( tasks.get( dataRow ), barX, barY, barWidth, barHeight, y, y + rowHeight, summary, milestone ) );
+      bars.add( new TaskBar( task, barX, barY, barWidth, barHeight, y, y + rowHeight, summary, milestone ) );
     }
     return bars;
   }

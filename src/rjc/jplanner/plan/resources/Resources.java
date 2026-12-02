@@ -21,6 +21,7 @@ package rjc.jplanner.plan.resources;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import rjc.jplanner.Main;
 import rjc.jplanner.plan.Plan;
@@ -87,6 +88,7 @@ public class Resources extends ArrayList<Resource>
   /****************************************** setValue *******************************************/
   public String setValue( int resourceIndex, int field, Object newValue, boolean commit )
   {
+    // validate or apply a resource edit and update retained results when scheduling inputs change
     String cleanValue = newValue == null ? "" : Utils.clean( newValue.toString() );
 
     // reject values that clash with existing initials
@@ -96,6 +98,10 @@ public class Resources extends ArrayList<Resource>
       if ( clash != null )
         return clash;
     }
+
+    Resource resource = get( resourceIndex );
+    Object before = resource.getValue( field );
+    boolean clearsInputs = false;
 
     // reject duplicate initials or initials that clash with existing resource text fields
     if ( field == INITIALS )
@@ -114,7 +120,6 @@ public class Resources extends ArrayList<Resource>
 
       if ( commit )
       {
-        Resource resource = get( resourceIndex );
         String oldInitials = resource.getInitials();
 
         if ( resource.setValue( field, newValue, false ) == null )
@@ -122,6 +127,8 @@ public class Resources extends ArrayList<Resource>
           if ( newValue == null )
           {
             // when clearing initials, also clear start, end, and calendar
+            clearsInputs = resource.getValue( START ) != null || resource.getValue( END ) != null
+                || resource.getCalendar() != null;
             resource.setValue( START, null, true );
             resource.setValue( END, null, true );
             resource.setValue( CALENDAR, null, true );
@@ -138,10 +145,20 @@ public class Resources extends ArrayList<Resource>
     }
 
     // delegate to resource to set value, and return any error message
-    var result = get( resourceIndex ).setValue( field, newValue, commit );
-    if ( result == null && commit && ResourceLookup.isTagField( field ) )
+    String problem = resource.setValue( field, newValue, commit );
+    if ( problem != null || !commit )
+      return problem;
+
+    if ( ResourceLookup.isTagField( field ) )
       m_lookup.invalidate();
-    return result;
+    Plan plan = m_weakPlan.get();
+    if ( field == INITIALS && before != null && resource.isBlank()
+        && plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
+      plan.resetCalculatedResults();
+    else if ( field != FIELD.Comment.ordinal() && field != FIELD.Cost.ordinal()
+        && ( clearsInputs || !Objects.equals( before, resource.getValue( field ) ) ) )
+      plan.markScheduleOutOfDate();
+    return null;
   }
 
   /****************************************** findClash ******************************************/

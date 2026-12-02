@@ -158,8 +158,11 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
           throw new IllegalArgumentException( "Work must be a number" );
         DayType.validateEquivalentDays( weight );
 
-        if ( commit )
+        if ( commit && Double.compare( day.getEquivalentDays(), weight ) != 0 )
+        {
           day.setEquivalentDays( weight );
+          markScheduleOutOfDate();
+        }
         return null;
       }
 
@@ -211,6 +214,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
       if ( commit && !proposal.equals( day.getWorkPeriods() ) )
       {
         day.setWorkPeriods( proposal );
+        markScheduleOutOfDate();
         if ( dataColumn == FIELD.Periods.ordinal() )
           updateColumns();
       }
@@ -221,6 +225,14 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
       // return validation problem as an editor message
       return exception.getMessage();
     }
+  }
+
+  /************************************* markScheduleOutOfDate ***********************************/
+  private void markScheduleOutOfDate()
+  {
+    // mark retained results stale when the edited day types belong to an open plan
+    if ( getUserData() instanceof PlanContext context )
+      context.getPlan().markScheduleOutOfDate();
   }
 
   /************************************* proposedPeriodCount *************************************/
@@ -341,6 +353,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
       return false;
 
     m_days.insertAll( insertIndex, prepared );
+    markScheduleOutOfDate();
 
     // update table dimensions after successful insertion
     setRowCount( m_days.size() );
@@ -361,11 +374,14 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
   @Override
   public List<Object> deleteRows( int deleteIndex, int count )
   {
+    // remove day types and refresh the table dimensions and schedule freshness
+
     // user deletion is checked by checkRowsDeletable; undo also needs this low-level removal
     if ( count <= 0 )
       throw new IllegalArgumentException( "Count must be positive" );
 
     var removed = new ArrayList<Object>( m_days.removeRange( deleteIndex, count ) );
+    markScheduleOutOfDate();
     setRowCount( m_days.size() );
     updateColumns();
     return removed;

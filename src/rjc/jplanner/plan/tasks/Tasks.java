@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 
 import rjc.jplanner.Main;
 import rjc.jplanner.plan.Plan;
@@ -43,6 +44,11 @@ public class Tasks extends ArrayList<Task>
   }
 
   private record PredecessorChange( Task task, Predecessors before, Predecessors after )
+  {
+  }
+
+  // validated row order and role snapshots for one deletion or restoration
+  private record DeletionResult( List<Task> rows, TaskHierarchy before, TaskHierarchy after )
   {
   }
 
@@ -105,6 +111,22 @@ public class Tasks extends ArrayList<Task>
     return new TaskHierarchy( this );
   }
 
+  /*************************************** buildHierarchy ***************************************/
+  public TaskHierarchy buildHierarchy( int[] indents )
+  {
+    // validate a proposed outline without changing live task roles
+    if ( indents.length != size() )
+      throw new IllegalArgumentException( "Expected " + size() + " task indentation values" );
+    return new TaskHierarchy( this, indents );
+  }
+
+  /**************************************** setProjectTiming *************************************/
+  public void setProjectTiming( TaskTiming timing )
+  {
+    // only the project row is installed here, independently of its stored ordinary type
+    get( 0 ).setDerivedTiming( timing );
+  }
+
   /*************************************** proposedIndents ***************************************/
   public int[] proposedIndents( int[] dataRows, int direction )
   {
@@ -159,16 +181,50 @@ public class Tasks extends ArrayList<Task>
   /***************************************** setIndents ******************************************/
   public void setIndents( int[] indents )
   {
-    // loading may supply rows in any order, so validate the complete outline before changing tasks
+    // validate and apply an outline, discarding retained results if task roles change
     if ( indents.length != size() )
       throw new IllegalArgumentException( "Expected " + size() + " task indentation values" );
+    boolean changed = false;
     for ( int index = 0; index < indents.length; index++ )
+    {
       if ( indents[index] < 0 )
         throw new IllegalArgumentException( "Task " + index + " indentation cannot be negative: " + indents[index] );
+      Task task = get( index );
+      changed |= task != null && task.getIndent() != indents[index];
+    }
 
-    new TaskHierarchy( this, indents );
-    for ( int index = 0; index < indents.length; index++ )
-      get( index ).setIndent( indents[index] );
+    // loading can supply rows in any order, so check the complete outline before changing any task
+    var proposed = new TaskHierarchy( this, indents );
+    if ( !changed )
+      return;
+
+    Plan plan = m_weakPlan.get();
+    boolean discard = false;
+    if ( plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
+    {
+      var current = buildHierarchy();
+      for ( int row = 1; row < size(); row++ )
+        if ( current.hasChildren( row ) != proposed.hasChildren( row ) )
+        {
+          discard = true;
+          break;
+        }
+    }
+    // reset under the old roles so derived dates cannot become fixed inputs on demotion
+    if ( discard )
+      plan.resetCalculatedResults();
+
+    for ( int index = 1; index < indents.length; index++ )
+    {
+      Task task = get( index );
+      task.setIndent( indents[index] );
+      // fixed inputs surviving the reset become derived when the task gains children
+      if ( discard && proposed.hasChildren( index )
+          && ( task.getTaskType().hasFixedStart() || task.getTaskType().hasFixedEnd() ) )
+        task.resetCalculatedResults( true );
+    }
+    if ( !discard )
+      plan.markScheduleOutOfDate();
   }
 
   /*************************************** proposedTitle *****************************************/
@@ -212,10 +268,17 @@ public class Tasks extends ArrayList<Task>
   /****************************************** setTitle *******************************************/
   public void setTitle( int dataRow, TitleState state )
   {
+    // apply a task title and outline level and discard results when participation changes
+
     // exact restoration permits undoing creation; user clearing restrictions belong to the proposal
     validateTitle( dataRow, state );
-    get( dataRow ).setValue( Task.FIELD.Title.ordinal(), state.title(), true );
-    get( dataRow ).setIndent( state.indent() );
+    Task task = get( dataRow );
+    boolean participationChanged = task.isBlank() != ( state.title() == null ) || task.getIndent() != state.indent();
+    task.setValue( Task.FIELD.Title.ordinal(), state.title(), true );
+    task.setIndent( state.indent() );
+    Plan plan = m_weakPlan.get();
+    if ( participationChanged && plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
+      plan.resetCalculatedResults();
   }
 
   /************************************** proposedDeleteRows *************************************/
@@ -269,11 +332,12 @@ public class Tasks extends ArrayList<Task>
   }
 
   /*************************************** deletionResult ****************************************/
-  private List<Task> deletionResult( DeletionState state, boolean restore )
+  private DeletionResult deletionResult( DeletionState state, boolean restore )
   {
+    // validate the proposed rows and dependency changes before applying deletion history
     if ( state == null )
       throw new IllegalArgumentException( "Deletion state must not be null" );
-    buildHierarchy();
+    var before = buildHierarchy();
     int count = state.m_dataRows.length;
     int total = restore ? size() + count : size();
     for ( int row : state.m_dataRows )
@@ -295,7 +359,7 @@ public class Tasks extends ArrayList<Task>
         result.add( get( restore ? current++ : row ) );
     if ( saved != count )
       throw new IllegalStateException( "Deleted task positions no longer fit the plan" );
-    new TaskHierarchy( result );
+    var after = new TaskHierarchy( result );
     var present = new HashSet<>( result );
     for ( var change : state.m_predecessors )
     {
@@ -306,7 +370,7 @@ public class Tasks extends ArrayList<Task>
       if ( target != null && target.hasCircularReference( change.task() ) )
         throw new IllegalStateException( "Cannot restore circular task dependencies" );
     }
-    return result;
+    return new DeletionResult( result, before, after );
   }
 
   /************************************** samePredecessors ***************************************/
@@ -338,10 +402,26 @@ public class Tasks extends ArrayList<Task>
   /*************************************** applyDeletion *****************************************/
   public void applyDeletion( DeletionState state, boolean restore )
   {
+    // apply or undo task deletion and update the retained schedule for the affected rows
     var result = deletionResult( state, restore );
+    Plan plan = m_weakPlan.get();
+    if ( plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE
+        && state.m_removed.stream().anyMatch( task -> !task.isBlank() ) )
+    {
+      // clear the removed rows as well, since history keeps their task objects alive
+      plan.resetCalculatedResults();
+      if ( restore )
+        for ( int row : state.m_dataRows )
+          result.rows().get( row ).resetCalculatedResults( result.after().hasChildren( row ) );
+    }
+    else if ( !state.m_removed.isEmpty() )
+      plan.markScheduleOutOfDate();
+
+    clearChangedParentDates( result, state.m_dataRows, restore );
+
     // retain the collection and task objects; restore all rows before restoring their links
     clear();
-    addAll( result );
+    addAll( result.rows() );
     for ( var change : state.m_predecessors )
     {
       String problem = change.task().setValue( Task.FIELD.Predecessors.ordinal(),
@@ -351,9 +431,36 @@ public class Tasks extends ArrayList<Task>
     }
   }
 
+  /************************************* clearChangedParentDates **********************************/
+  private void clearChangedParentDates( DeletionResult result, int[] removedRows, boolean restore )
+  {
+    // clear dates for surviving tasks that gain or lose their summary role
+    int originalSize = restore ? result.rows().size() : size();
+    int removed = 0;
+    int survivor = 0;
+
+    // walk the larger outline and skip removed positions to pair the same task in both outlines
+    for ( int row = 1; row < originalSize; row++ )
+    {
+      if ( removed < removedRows.length && row == removedRows[removed] )
+      {
+        removed++;
+        continue;
+      }
+
+      survivor++;
+      int beforeRow = restore ? survivor : row;
+      int afterRow = restore ? row : survivor;
+      boolean summary = result.after().hasChildren( afterRow );
+      if ( summary != result.before().hasChildren( beforeRow ) )
+        result.rows().get( afterRow ).restoreOutlineInputs( summary, null, null );
+    }
+  }
+
   /****************************************** setValue *******************************************/
   public String setValue( int taskIndex, int field, Object newValue, boolean commit )
   {
+    // validate a task field and update schedule freshness when a committed input changes
     if ( newValue != null )
     {
       try
@@ -371,8 +478,45 @@ public class Tasks extends ArrayList<Task>
       }
     }
 
-    // delegate to task to set value, and return any error message
-    return get( taskIndex ).setValue( field, newValue, commit );
+    Task task = get( taskIndex );
+    Plan plan = m_weakPlan.get();
+    boolean blank = taskIndex != 0 && task.isBlank();
+    if ( !commit || plan.getScheduleOutcome() == Plan.ScheduleOutcome.NONE
+        || blank && field != Task.FIELD.Title.ordinal() )
+      return task.setValue( field, newValue, commit );
+
+    // update freshness only for an accepted change to scheduling inputs
+    Task.FIELD column = Task.FIELD.values()[field];
+    boolean participationChanged = column == Task.FIELD.Title && taskIndex != 0 && blank != ( newValue == null );
+    if ( participationChanged )
+    {
+      try
+      {
+        // use the same outline validation and result discard as the title edit command
+        setTitle( taskIndex, new TitleState( Objects.toString( newValue, null ), task.getIndent() ) );
+        return null;
+      }
+      catch ( IllegalArgumentException | IllegalStateException exception )
+      {
+        return exception.getMessage();
+      }
+    }
+    Object before = task.getValue( field );
+    String problem = task.setValue( field, newValue, true );
+    if ( problem != null )
+      return problem;
+    Object after = task.getValue( field );
+    if ( column == Task.FIELD.Type && before != after )
+      plan.resetCalculatedResults();
+    else if ( switch ( column )
+    {
+      case Duration, Start, End, Work, Rounding, Priority, Deadline -> !Objects.equals( before, after );
+      case Predecessors -> !samePredecessors( (Predecessors) before, (Predecessors) after );
+      case Resources -> !Objects.equals( Objects.toString( before, null ), Objects.toString( after, null ) );
+      default -> false;
+    } )
+      plan.markScheduleOutOfDate();
+    return null;
   }
 
 }

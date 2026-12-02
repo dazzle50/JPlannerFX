@@ -20,7 +20,12 @@ package rjc.jplanner.gui.tasks;
 
 import javafx.geometry.Rectangle2D;
 import rjc.jplanner.gui.PlanContext;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
+import rjc.jplanner.plan.TimeSpan.Unit;
+import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Task.FIELD;
+import rjc.jplanner.plan.tasks.TaskType;
+import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.table.data.types.DateTime;
 import rjc.table.view.Colours;
 import rjc.table.view.cell.CellDrawer;
@@ -37,10 +42,99 @@ final class TasksCellDrawer extends CellDrawer
   @Override
   protected String getText()
   {
+    // display the task cell's input, calculated result or scheduling status
+    if ( dataRow >= 0
+        && ( dataColumn == FIELD.End.ordinal() || dataColumn == FIELD.Duration.ordinal()
+            || dataColumn == FIELD.Work.ordinal() )
+        && view.getData().getUserData() instanceof PlanContext context
+        && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE )
+    {
+      var data = (TasksData) view.getData();
+      Task task = data.getTasks().get( dataRow );
+      if ( dataRow != 0 && task.isBlank() )
+        return super.getText();
+      var values = task.getCalculatedValues();
+      if ( dataColumn == FIELD.End.ordinal() && ( data.isSummary( dataRow ) || !task.getTaskType().hasFixedEnd() ) )
+      {
+        DateTime finish = task.getDisplayEnd();
+        return finish == null ? getTimingStatus() : finish.format( context.getPlan().getDateTimeFormat() );
+      }
+      if ( dataColumn == FIELD.Duration.ordinal() && data.isSummary( dataRow ) )
+        return formatQuantity( values.getDuration(), values.getDurationUnit() );
+      if ( dataColumn == FIELD.Work.ordinal() && ( data.isSummary( dataRow )
+          || task.getTaskType() == TaskType.ASAP_FIXED_DURATION || task.getTaskType() == TaskType.START_ON_DURATION ) )
+        return formatQuantity( values.getWorkDays(), Unit.DAYS );
+    }
     if ( value instanceof DateTime datetime && view.getData().getUserData() instanceof PlanContext context )
       return datetime.format( context.getPlan().getDateTimeFormat() );
 
     return value == null ? getTimingStatus() : super.getText();
+  }
+
+  /**************************************** formatQuantity ***************************************/
+  private static String formatQuantity( Double number, Unit unit )
+  {
+    // format a calculated quantity using the display precision for its unit
+    if ( number == null )
+      return null;
+
+    // round for display like TimeSpan, using a long to handle larger calculated quantities
+    int scale = unit == Unit.SECONDS ? 1 : 100;
+    double rounded = Math.rint( number * scale );
+    if ( rounded >= Long.MAX_VALUE )
+      return number + " " + unit.abbreviation();
+
+    long fixed = (long) rounded;
+    long whole = fixed / scale;
+    int fraction = (int) ( fixed % scale );
+    if ( fraction == 0 )
+      return whole + " " + unit.abbreviation();
+
+    int tenths = fraction / 10;
+    int hundredths = fraction % 10;
+    if ( hundredths == 0 )
+      return whole + "." + tenths + " " + unit.abbreviation();
+    return whole + "." + tenths + hundredths + " " + unit.abbreviation();
+  }
+
+  /************************************** getScheduleTooltip *************************************/
+  static String getScheduleTooltip( TasksData data, int dataColumn, int dataRow )
+  {
+    // explain the dates, quantities or warnings shown for the requested task cell
+    if ( dataRow < 0 || dataColumn != FIELD.Start.ordinal() && dataColumn != FIELD.End.ordinal()
+        && dataColumn != FIELD.Duration.ordinal() && dataColumn != FIELD.Work.ordinal()
+        && dataColumn != FIELD.Deadline.ordinal() )
+      return null;
+    Task task = data.getTasks().get( dataRow );
+    if ( dataRow != 0 && task.isBlank() )
+      return null;
+    var timing = task.getTiming();
+    if ( dataColumn == FIELD.Start.ordinal() )
+      return timing.getStartStatus();
+    if ( dataColumn == FIELD.End.ordinal() )
+    {
+      String status = timing.getEndStatus();
+      DateTime normalEnd = timing.getEnd();
+      DateTime roundedEnd = timing.getRoundedEnd();
+      if ( normalEnd == null || normalEnd.equals( roundedEnd ) || status == null && roundedEnd == null
+          || !( data.getUserData() instanceof PlanContext context ) )
+        return status;
+
+      String format = context.getPlan().getDateTimeFormat();
+      String normal = "Normal finish: " + normalEnd.format( format );
+      return status == null ? normal + "\nScheduled finish: " + roundedEnd.format( format ) : status + "\n" + normal;
+    }
+
+    var values = task.getCalculatedValues();
+    if ( dataColumn == FIELD.Duration.ordinal() && values.getDuration() != null )
+      return "Calculated duration: " + formatQuantity( values.getDuration(), values.getDurationUnit() );
+    if ( dataColumn == FIELD.Work.ordinal() && values.getWorkDays() != null )
+      return "Achieved work: " + formatQuantity( values.getWorkDays(), Unit.DAYS )
+          + ( task.getWarnings().contains( TaskWarning.ZERO_WORK ) ? "\nNo work was achieved during the scheduled span."
+              : "" );
+    if ( dataColumn == FIELD.Deadline.ordinal() && task.getWarnings().contains( TaskWarning.DEADLINE_EXCEEDED ) )
+      return "Scheduled finish exceeds the deadline.";
+    return null;
   }
 
   /*************************************** getTimingStatus ***************************************/

@@ -66,6 +66,7 @@ public class Plan
   private ScheduleOutcome m_scheduleOutcome;   // outcome of the retained scheduling attempt
   private String          m_scheduleReason;    // reason the retained attempt is partial
   private boolean         m_scheduleOutOfDate; // whether retained results precede relevant input changes
+  private long            m_scheduleRevision;  // changes to retained results, independent of input history
 
   /**************************************** constructor ******************************************/
   public Plan()
@@ -189,9 +190,18 @@ public class Plan
     return m_scheduleOutOfDate;
   }
 
+  /************************************* getScheduleRevision *************************************/
+  public long getScheduleRevision()
+  {
+    // return the revision used to track changes to retained schedule results
+    return m_scheduleRevision;
+  }
+
   /************************************ resetCalculatedResults ***********************************/
   public void resetCalculatedResults()
   {
+    // clear the retained schedule and calculated task fields while preserving fixed inputs
+
     // resolve derived summary roles once before changing any task or retained allocation state
     if ( !tasks.isEmpty() )
     {
@@ -201,6 +211,8 @@ public class Plan
     }
 
     // release the active attempt without changing input ownership or retaining an earlier result
+    if ( m_scheduleOutcome != ScheduleOutcome.NONE || m_allocations.size() != 0 )
+      m_scheduleRevision++;
     m_allocations = AllocationStore.empty();
     m_scheduleOutcome = ScheduleOutcome.NONE;
     m_scheduleReason = null;
@@ -210,14 +222,21 @@ public class Plan
   /************************************ markScheduleOutOfDate ************************************/
   public void markScheduleOutOfDate()
   {
+    // mark the retained schedule stale and record the change once
+
     // no retained attempt exists to become stale until a final outcome has been recorded
-    if ( m_scheduleOutcome != ScheduleOutcome.NONE )
+    if ( m_scheduleOutcome != ScheduleOutcome.NONE && !m_scheduleOutOfDate )
+    {
       m_scheduleOutOfDate = true;
+      m_scheduleRevision++;
+    }
   }
 
   /************************************* setScheduleOutcome **************************************/
   public void setScheduleOutcome( ScheduleOutcome outcome, String reason )
   {
+    // record the validated outcome of a scheduling attempt and mark it current
+
     // validate all metadata before changing the recorded outcome or freshness
     Objects.requireNonNull( outcome, "outcome" );
     if ( outcome == ScheduleOutcome.NONE )
@@ -231,6 +250,7 @@ public class Plan
     m_scheduleOutcome = outcome;
     m_scheduleReason = reason;
     m_scheduleOutOfDate = false;
+    m_scheduleRevision++;
   }
 
   /****************************************** calendar *******************************************/
@@ -298,7 +318,7 @@ public class Plan
       if ( task.isBlank() )
         continue;
 
-      DateTime start = (DateTime) task.getValue( Task.FIELD.Start.ordinal() );
+      DateTime start = task.getDisplayStart();
       if ( start != null && ( earliest == null || start.compareTo( earliest ) < 0 ) )
         earliest = start;
     }
@@ -317,7 +337,7 @@ public class Plan
       if ( task.isBlank() )
         continue;
 
-      DateTime end = (DateTime) task.getValue( Task.FIELD.End.ordinal() );
+      DateTime end = task.getDisplayEnd();
       if ( end != null && ( latest == null || end.compareTo( latest ) > 0 ) )
         latest = end;
     }
@@ -388,12 +408,18 @@ public class Plan
   /*************************************** setDefaultStart ***************************************/
   public void setDefaultStart( DateTime start )
   {
+    // set the default start and mark retained results stale if it changes
+    if ( !Objects.equals( m_start, start ) )
+      markScheduleOutOfDate();
     m_start = start;
   }
 
   /************************************** setDefaultCalendar *************************************/
   public void setDefaultCalendar( Calendar calendar )
   {
+    // set the default calendar and mark retained results stale if its identity changes
+    if ( m_calendar != calendar )
+      markScheduleOutOfDate();
     m_calendar = calendar;
   }
 

@@ -59,6 +59,20 @@ public enum TaskType
     m_work = work;
   }
 
+  /**************************************** hasFixedStart ****************************************/
+  public boolean hasFixedStart()
+  {
+    // report whether this ordinary task type takes its start date as input
+    return m_start;
+  }
+
+  /***************************************** hasFixedEnd *****************************************/
+  public boolean hasFixedEnd()
+  {
+    // report whether this ordinary task type takes its end date as input
+    return m_end;
+  }
+
   /************************************* durationBackground **************************************/
   public Paint durationBackground()
   {

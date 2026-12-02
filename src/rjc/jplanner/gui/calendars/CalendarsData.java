@@ -123,12 +123,15 @@ public class CalendarsData extends TableData implements IDataSwapColumns, IDataI
   @Override
   protected String setValue( int dataColumn, int dataRow, Object newValue, boolean commit )
   {
-    // after committing new cycle-length recalculate table row count
-    if ( commit && dataRow == Calendar.FIELD.Cycle.ordinal() )
-      Platform.runLater( () -> setRowCount( calculateRowCount() ) );
+    // validate or apply a calendar edit and refresh the row count after a cycle-length change
+    Calendar calendar = m_calendars.get( dataColumn );
+    int oldCycleLength = calendar.getNormals().size();
+    String problem = m_calendars.setValue( dataColumn, dataRow, newValue, commit );
 
-    // test if value can/could be set
-    return m_calendars.setValue( dataColumn, dataRow, newValue, commit );
+    if ( commit && problem == null && dataRow == FIELD.Cycle.ordinal()
+        && oldCycleLength != calendar.getNormals().size() )
+      Platform.runLater( () -> setRowCount( calculateRowCount() ) );
+    return problem;
   }
 
   /***************************************** swapColumns *****************************************/
@@ -158,6 +161,8 @@ public class CalendarsData extends TableData implements IDataSwapColumns, IDataI
 
     // insert the new columns and update column count
     m_calendars.addAll( insertIndex, toInsert );
+    if ( !toInsert.isEmpty() )
+      ( (PlanContext) getUserData() ).getPlan().markScheduleOutOfDate();
     setColumnCount( getColumnCount() + toInsert.size() );
 
     // ensure all inserted calendars have unique names by appending suffix if necessary
@@ -180,6 +185,8 @@ public class CalendarsData extends TableData implements IDataSwapColumns, IDataI
     // snapshot the calendars being removed before clearing the sublist
     var deleted = new ArrayList<Object>( m_calendars.subList( deleteIndex, deleteIndex + count ) );
     m_calendars.subList( deleteIndex, deleteIndex + count ).clear();
+    if ( count > 0 && getUserData() instanceof PlanContext context )
+      context.getPlan().markScheduleOutOfDate();
     setColumnCount( getColumnCount() - count );
     return deleted;
   }

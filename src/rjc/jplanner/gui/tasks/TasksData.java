@@ -27,6 +27,7 @@ import java.util.Map;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.text.FontWeight;
+import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Task.FIELD;
 import rjc.jplanner.plan.tasks.TaskHierarchy;
@@ -302,6 +303,7 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
   @Override
   public boolean insertRows( int insertIndex, List<Object> rowData )
   {
+    // insert blank task rows or restore the original blank objects from history
     checkInsertRows( new int[] { insertIndex } );
     if ( rowData == null || rowData.isEmpty() )
       throw new IllegalArgumentException( "Expected insertion data" );
@@ -320,6 +322,8 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
     }
 
     m_tasks.addAll( insertIndex, blankTasks );
+    if ( getUserData() instanceof PlanContext context )
+      context.getPlan().markScheduleOutOfDate();
     setRowCount( m_tasks.size() );
     return true;
   }
@@ -337,6 +341,7 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
   @Override
   public List<Object> deleteRows( int deleteIndex, int count )
   {
+    // remove a contiguous range of blank rows and return the original objects for undo
     if ( count <= 0 || deleteIndex <= 0 || deleteIndex > m_tasks.size() - count )
       throw new IllegalArgumentException( "Invalid blank-row deletion range" );
 
@@ -348,6 +353,8 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
     // retain only blank objects; supported dependencies cannot target blank rows
     var removedTasks = new ArrayList<Object>( m_tasks.subList( deleteIndex, deleteIndex + count ) );
     m_tasks.subList( deleteIndex, deleteIndex + count ).clear();
+    if ( getUserData() instanceof PlanContext context )
+      context.getPlan().markScheduleOutOfDate();
     setRowCount( m_tasks.size() );
     return removedTasks;
   }

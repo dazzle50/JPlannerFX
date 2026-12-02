@@ -42,6 +42,8 @@ public class FileSave
   /***************************************** constructor *****************************************/
   public FileSave( PlanContext context, File file )
   {
+    // save the open plan and record the successful save in the application
+
     // check context is valid
     if ( context == null || context.getPlan() == null )
       throw new IllegalArgumentException( "PlanContext and Plan must not be null" );
@@ -71,7 +73,7 @@ public class FileSave
     plan.setFileLocation( target.getParent() );
     plan.setSavedBy( savedBy );
     plan.setSavedWhen( savedWhen );
-    context.getUndoStack().setClean();
+    context.markSaved();
     m_successful = true;
     context.getGui().refreshPlanDetails();
     context.getStatus().update( Level.INFO, "Saved '" + target.getPath() + "'" );

@@ -20,7 +20,7 @@ package rjc.jplanner.plan.schedule;
 
 import java.util.Objects;
 
-import rjc.jplanner.plan.calendars.Calendar;
+import rjc.jplanner.plan.calendars.WorkingCalendar;
 import rjc.jplanner.plan.days.DayType.Direction;
 import rjc.jplanner.plan.tasks.Dependency;
 import rjc.table.data.types.DateTime;
@@ -40,7 +40,7 @@ final class DependencyBounds
 
   /************************************ calculateRequiredDate ************************************/
   static DateTime calculateRequiredDate( Dependency dependency, DateTime predecessorStart, DateTime predecessorFinish,
-      Calendar projectCalendar, DateTime limit )
+      WorkingCalendar projectCalendar, DateTime limit )
   {
     // calculate the successor start or finish bound from the required predecessor boundary and lag
     Objects.requireNonNull( dependency, "dependency" );
@@ -76,8 +76,8 @@ final class DependencyBounds
         };
         // promote before taking the magnitude so Integer.MIN_VALUE cannot overflow.
         long amount = Math.abs( (long) lag100ths ) * millisPerHundredth;
-        yield projectCalendar.advanceWorkingMillis( from, amount, forward ? Direction.FORWARD : Direction.BACKWARD,
-            limit );
+        Direction direction = forward ? Direction.FORWARD : Direction.BACKWARD;
+        yield projectCalendar.advanceWorkingMillis( from, amount, direction, limit );
       }
       case WEEKS, MONTHS, YEARS -> {
         DateTime bound = ElapsedDateShift.shift( from, lag100ths, unit );

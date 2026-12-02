@@ -34,6 +34,8 @@ public class FileOpen
   /***************************************** constructor *****************************************/
   public FileOpen( PlanContext context )
   {
+    // choose a plan to open and confirm that the current plan can be replaced
+
     // use file-chooser defaulting (if available) to current plan location
     FileChooser fc = new FileChooser();
     fc.setTitle( "Open plan" );
@@ -65,8 +67,9 @@ public class FileOpen
       return;
     }
 
-    // attempt to read specified file
-    new FileLoad( context, file );
+    // preserve unsaved input and schedule results until the user confirms replacement
+    if ( context.getGui().confirmUnsavedChanges( "Open plan", "Do you want to save before opening another plan?" ) )
+      new FileLoad( context, file );
   }
 
 }

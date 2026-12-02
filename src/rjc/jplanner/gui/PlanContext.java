@@ -47,6 +47,8 @@ public class PlanContext
   private CalendarsData          m_calendarData;
   private ResourcesData          m_resourceData;
   private TasksData              m_taskData;
+  private long                   m_savedScheduleRevision; // result revision captured by load or successful save
+  private long                   m_shownScheduleRevision; // last result revision shown in the views
 
   /**************************************** constructor ******************************************/
   public PlanContext( MainWindow gui )
@@ -54,6 +56,11 @@ public class PlanContext
     // prepare context contents
     m_status = new ObservableStatus();
     m_undoStack = new UndoStack();
+    m_undoStack.addListener( ( sender, message ) ->
+    {
+      if ( m_plan != null && m_plan.getScheduleRevision() != m_shownScheduleRevision )
+        refreshScheduleResults();
+    } );
     m_gui = gui;
 
     var plan = new Plan();
@@ -66,6 +73,8 @@ public class PlanContext
   {
     // rebuild TableView data sources using plan sub-collections
     m_plan = newPlan;
+    m_savedScheduleRevision = newPlan.getScheduleRevision();
+    m_shownScheduleRevision = m_savedScheduleRevision;
     m_dayData = new DaysData( m_plan.getDayTypes() );
     m_calendarData = new CalendarsData( m_plan.getCalendars() );
     m_resourceData = new ResourcesData( m_plan.getResources() );
@@ -81,6 +90,30 @@ public class PlanContext
     m_undoStack.clear();
     m_status.clear();
     m_gui.rebuildTabs();
+  }
+
+  /******************************************* isClean *******************************************/
+  public boolean isClean()
+  {
+    // check whether both the plan inputs and schedule results match the saved state
+    return m_undoStack.isClean() && m_savedScheduleRevision == m_plan.getScheduleRevision();
+  }
+
+  /****************************************** markSaved ******************************************/
+  public void markSaved()
+  {
+    // record the saved baseline for input history and retained schedule results
+    m_savedScheduleRevision = m_plan.getScheduleRevision();
+    m_undoStack.setClean();
+  }
+
+  /************************************* refreshScheduleResults **********************************/
+  public void refreshScheduleResults()
+  {
+    // refresh schedule displays and record the revision now shown
+    m_shownScheduleRevision = m_plan.getScheduleRevision();
+    m_taskData.signalTableChanged();
+    m_gui.refreshPlanDetails();
   }
 
   /******************************************* getters *******************************************/
