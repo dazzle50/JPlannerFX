@@ -36,9 +36,9 @@ import rjc.table.Utils;
 
 public class Main extends Application
 {
-  public static final String VERSION = "v0.1.0 WIP";
+  public static final String VERSION = "v0.1.0";
 
-  private static Image       m_icon;                // icon for application
+  private static Image       m_icon;            // icon for application
 
   /******************************************** main *********************************************/
   public static void main( String[] args )
