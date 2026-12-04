@@ -73,7 +73,7 @@ public final class XmlPlanWriter
 
       xml.attribute( XmlLabels.XML_ID, id++ );
       xml.attribute( XmlLabels.XML_NAME, day.getName() );
-      xml.attribute( XmlLabels.XML_WORK, day.getEquivalentDayHundredths() / 100.0 );
+      xml.attribute( XmlLabels.XML_WORK, formatHundredths( day.getEquivalentDayHundredths() ) );
 
       // write work periods
       int pid = 0;
@@ -183,9 +183,7 @@ public final class XmlPlanWriter
       if ( end != null )
         xml.attribute( XmlLabels.XML_END, end );
 
-      var avail = resource.getValue( Resource.FIELD.Available.ordinal() );
-      if ( avail != null )
-        xml.attribute( XmlLabels.XML_AVAIL, avail );
+      xml.attribute( XmlLabels.XML_AVAIL, formatHundredths( resource.getAvailableHundredths() ) );
 
       var comment = resource.getValue( Resource.FIELD.Comment.ordinal() );
       if ( comment != null )
@@ -200,6 +198,15 @@ public final class XmlPlanWriter
     }
 
     xml.endElement(); // end XML_RES_DATA
+  }
+
+  /************************************** formatHundredths ***************************************/
+  private static String formatHundredths( int hundredths )
+  {
+    // write the stored digits directly so the reader always gets plain decimal notation
+    int fraction = hundredths % 100;
+    String decimal = hundredths / 100 + "." + fraction / 10;
+    return fraction % 10 == 0 ? decimal : decimal + fraction % 10;
   }
 
   /**************************************** writeTasks ******************************************/

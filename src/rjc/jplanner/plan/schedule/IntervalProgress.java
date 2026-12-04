@@ -107,6 +107,83 @@ final class IntervalProgress
     }
   }
 
+  // completion within a supplied interval and whether its last millisecond is partly productive.
+  record WorkBoundary( long offsetMillis, boolean fractional )
+  {
+  }
+
+  // productive work in the final millisecond, apportioned by each resource's share of the combined rate
+  record WorkFraction( long work100, long rate100 )
+  {
+    /************************************** credit ***********************************************/
+    double credit( int allocation100 )
+    {
+      // convert only the final proportional credit to the allocation store's work units
+      return (double) work100 * allocation100 / rate100 / 100.0;
+    }
+  }
+
+  // tracks a work target across successive intervals
+  static final class WorkTarget
+  {
+    private long m_remainingWork100; // uncredited work in hundredths of a resource-millisecond
+
+    /**************************************** constructor ****************************************/
+    WorkTarget( long targetWorkMillis )
+    {
+      // scale the whole-millisecond target without exceeding the long range
+      if ( targetWorkMillis < 0 || targetWorkMillis > MAX_EXACT_MILLIS )
+        throw new IllegalArgumentException( "Work target must be non-negative and exactly representable" );
+
+      m_remainingWork100 = targetWorkMillis * 100;
+    }
+
+    /************************************** measureInterval **************************************/
+    WorkCompletion measureInterval( long elapsedMillis, long rate100 )
+    {
+      // credit at most the target while retaining the exact remainder for later intervals
+      if ( elapsedMillis < 0 || elapsedMillis > MAX_EXACT_MILLIS )
+        throw new IllegalArgumentException( "Elapsed milliseconds must be non-negative and exactly representable" );
+      if ( rate100 < 0 )
+        throw new IllegalArgumentException( "Allocation must be non-negative" );
+
+      WorkBoundary completion = findCompletion( elapsedMillis, rate100 );
+      long credit100 = completion == null ? rate100 * elapsedMillis : m_remainingWork100;
+      m_remainingWork100 -= credit100;
+      double workMillis = credit100 / 100 + ( credit100 % 100 ) / 100.0;
+      return new WorkCompletion( completion == null ? -1 : completion.offsetMillis(), workMillis );
+    }
+
+    /************************************** findCompletion ****************************************/
+    WorkBoundary findCompletion( long elapsedMillis, long rate100 )
+    {
+      // divide before multiplying so a long interval or a large combined rate cannot overflow
+      if ( m_remainingWork100 == 0 )
+        return new WorkBoundary( 0, false );
+      if ( rate100 == 0 )
+        return null;
+
+      long fullMillis = m_remainingWork100 / rate100;
+      boolean fractional = m_remainingWork100 % rate100 != 0;
+      long completion = fractional ? fullMillis + 1 : fullMillis;
+      return completion <= elapsedMillis ? new WorkBoundary( completion, fractional ) : null;
+    }
+
+    /************************************** commitInterval ****************************************/
+    WorkFraction commitInterval( long elapsedMillis, long rate100, boolean clipped )
+    {
+      // the selected interval cannot pass completion, so its full milliseconds fit within the remaining work
+      long fullMillis = clipped ? elapsedMillis - 1 : elapsedMillis;
+      m_remainingWork100 -= rate100 * fullMillis;
+      if ( !clipped )
+        return null;
+
+      var fraction = new WorkFraction( m_remainingWork100, rate100 );
+      m_remainingWork100 = 0;
+      return fraction;
+    }
+  }
+
   /***************************************** constructor *****************************************/
   private IntervalProgress()
   {
@@ -189,34 +266,9 @@ final class IntervalProgress
   }
 
   /************************************* measureToWorkTarget *************************************/
-  // one constant allocation and an integer work target at the interval start; no accumulated remainder.
-  // completionMillis determines completion; rounded incomplete work can already equal the target.
-  static WorkCompletion measureToWorkTarget( long elapsedMillis, long targetWorkMillis, double allocation )
+  static WorkCompletion measureToWorkTarget( long elapsedMillis, long targetWorkMillis, long allocation100 )
   {
-    // measure one resource up to its remaining work target and locate the first sufficient millisecond
-    // validate all inputs before handling zero targets or intervals.
-    if ( elapsedMillis < 0 || elapsedMillis > MAX_EXACT_MILLIS )
-      throw new IllegalArgumentException( "Elapsed milliseconds must be non-negative and exactly representable" );
-    if ( targetWorkMillis < 0 || targetWorkMillis > MAX_EXACT_MILLIS )
-      throw new IllegalArgumentException( "Work target must be non-negative and exactly representable" );
-    if ( !Double.isFinite( allocation ) || allocation < 0.0 )
-      throw new IllegalArgumentException( "Allocation must be finite and non-negative" );
-
-    if ( targetWorkMillis == 0 )
-      return new WorkCompletion( 0, 0.0 );
-
-    // integer milliseconds make a non-zero exact residual at least one subnormal unit in magnitude.
-    // fused rounding preserves its sign even when a separately rounded product equals the target.
-    // check the interval end first so division cannot overflow or produce an out-of-range candidate.
-    if ( Math.fma( allocation, elapsedMillis, -targetWorkMillis ) < 0.0 )
-      return new WorkCompletion( -1, allocation * elapsedMillis );
-
-    long completionMillis = (long) Math.ceil( targetWorkMillis / allocation );
-    // all integer boundaries through 2^53 are exact doubles; quotient rounding can be at most one millisecond early.
-    if ( Math.fma( allocation, completionMillis, -targetWorkMillis ) < 0.0 )
-      completionMillis++;
-
-    // credit the exact target; callers retain allocation until F0 without adding productive work.
-    return new WorkCompletion( completionMillis, targetWorkMillis );
+    // measure one interval against a fresh target using the same boundary and credit rules
+    return new WorkTarget( targetWorkMillis ).measureInterval( elapsedMillis, allocation100 );
   }
 }

@@ -120,7 +120,10 @@ public class ResourcesView extends TableView
         return new EditorDate();
 
       case Available:
-        return new EditorDouble();
+        var capacity = new EditorDouble();
+        capacity.setRange( 0, 99999.99 );
+        capacity.setFormat( "0.00", 5, 2 );
+        return capacity;
 
       case Calendar:
         var calendars = ( (PlanContext) getData().getUserData() ).getPlan().getCalendars();

@@ -19,8 +19,6 @@
 package rjc.jplanner.storage;
 
 import java.io.IOException;
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 
@@ -45,10 +43,10 @@ import rjc.table.data.types.Time;
 
 public final class XmlPlanReader
 {
-  private Plan            m_plan;           // plan currently being populated
-  private XMLStreamReader m_xml;            // underlying StAX cursor for this read
-  private String          m_calendarName;   // name of default calendar, resolved once loading finishes
-  private boolean         m_roundedDayWork; // whether loading adjusted any day weight
+  private Plan            m_plan;                   // plan currently being populated
+  private XMLStreamReader m_xml;                    // underlying StAX cursor for this read
+  private String          m_calendarName;           // name of default calendar, resolved once loading finishes
+  private boolean         m_adjustedScheduleInputs; // whether loading changed any scheduling quantities
 
   /******************************************** read *********************************************/
   public Plan read( XMLStreamReader xml ) throws Exception
@@ -62,7 +60,7 @@ public final class XmlPlanReader
     m_plan = new Plan();
     m_xml = xml;
     m_calendarName = null;
-    m_roundedDayWork = false;
+    m_adjustedScheduleInputs = false;
 
     // populate a new plan so a failed load leaves the plan owned by PlanContext unchanged
     m_plan.getDayTypes().clear();
@@ -87,8 +85,8 @@ public final class XmlPlanReader
         if ( !scheduleRead )
           finishLoad();
 
-        // retained results were calculated using the original weights
-        if ( m_roundedDayWork )
+        // retained results were calculated before any input was rounded or dropped
+        if ( m_adjustedScheduleInputs )
           m_plan.markScheduleOutOfDate();
         return m_plan;
       }
@@ -225,7 +223,7 @@ public final class XmlPlanReader
   {
     // collect attributes for the current day definition
     String name = null;
-    double work = Double.NaN;
+    String work = null;
 
     for ( int i = 0; i < m_xml.getAttributeCount(); i++ )
     {
@@ -237,7 +235,7 @@ public final class XmlPlanReader
         // id is positional (list index) not stored on DayType itself - only its format is checked here
         case XmlLabels.XML_ID -> Integer.parseInt( value );
         case XmlLabels.XML_NAME -> name = value;
-        case XmlLabels.XML_WORK -> work = Double.parseDouble( value );
+        case XmlLabels.XML_WORK -> work = value;
         default -> Utils.trace( "Unhandled attribute '" + attrib + "' = '" + value + "'" );
       }
     }
@@ -276,12 +274,7 @@ public final class XmlPlanReader
       }
     }
 
-    // check the original range before rounding legacy weights to integer hundredths
-    if ( !Double.isFinite( work ) || work < 0 || work > 9.99 )
-      throw new IllegalArgumentException( "Work must be finite and between 0 and 9.99" );
-
-    int hundredths = BigDecimal.valueOf( work ).movePointRight( 2 ).setScale( 0, RoundingMode.HALF_UP ).intValueExact();
-    m_roundedDayWork |= hundredths / 100.0 != work;
+    int hundredths = parseHundredths( work, 999, "Day weight" );
 
     // construct a complete validated definition before changing the collection.
     var day = new DayType( name, hundredths, periods );
@@ -545,8 +538,10 @@ public final class XmlPlanReader
           case XmlLabels.XML_ALIAS -> resource.setValue( Resource.FIELD.Alias.ordinal(), value, true );
           case XmlLabels.XML_START -> resource.setValue( Resource.FIELD.Start.ordinal(), Date.parse( value ), true );
           case XmlLabels.XML_END -> resource.setValue( Resource.FIELD.End.ordinal(), Date.parse( value ), true );
-          case XmlLabels.XML_AVAIL -> resource.setValue( Resource.FIELD.Available.ordinal(),
-              Double.parseDouble( value ), true );
+          case XmlLabels.XML_AVAIL -> {
+            int hundredths = parseHundredths( value, 9_999_999, "Resource availability" );
+            yield resource.setValue( Resource.FIELD.Available.ordinal(), hundredths / 100.0, true );
+          }
           // calendar is referenced by id, resolved against calendars already loaded earlier
           case XmlLabels.XML_CALENDAR -> resource.setValue( Resource.FIELD.Calendar.ordinal(),
               m_plan.getCalendar( Integer.parseInt( value ) ), true );
@@ -559,12 +554,54 @@ public final class XmlPlanReader
       }
       catch ( Exception exception )
       {
-        // a single bad attribute is dropped rather than losing the rest of the resource
+        // keep the resource, but its retained schedule cannot be current if its capacity was discarded
+        if ( attrib.equals( XmlLabels.XML_AVAIL ) )
+          m_adjustedScheduleInputs = true;
         Utils.trace( "Resource " + id + " attribute '" + attrib + "': " + exception.getMessage() );
       }
     }
     // resource elements have no children, so this only consumes the closing tag
     skipElement( XmlLabels.XML_RESOURCE );
+  }
+
+  /*************************************** parseHundredths ***************************************/
+  private int parseHundredths( String value, int maximum, String label )
+  {
+    // read plain decimal digits and round legacy excess precision half up
+    String text = value == null ? "" : value.trim();
+    if ( !text.matches( "[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)" ) )
+      throw new IllegalArgumentException( label + " must be a plain decimal number" );
+
+    int start = text.charAt( 0 ) == '+' || text.charAt( 0 ) == '-' ? 1 : 0;
+    int point = text.indexOf( '.' );
+    int wholeEnd = point < 0 ? text.length() : point;
+    int whole = start == wholeEnd ? 0 : Integer.parseInt( text, start, wholeEnd, 10 );
+    if ( whole > maximum / 100 )
+      throw new IllegalArgumentException( label + " must be between 0 and " + maximum / 100.0 );
+
+    int fractionStart = point < 0 ? text.length() : point + 1;
+    int firstDiscarded = Math.min( fractionStart + 2, text.length() );
+    int hundredths = whole * 100;
+    if ( fractionStart < firstDiscarded )
+      hundredths += 10 * ( text.charAt( fractionStart ) - '0' );
+    if ( fractionStart + 1 < firstDiscarded )
+      hundredths += text.charAt( fractionStart + 1 ) - '0';
+
+    boolean changed = false;
+    for ( int index = firstDiscarded; index < text.length(); index++ )
+      if ( text.charAt( index ) != '0' )
+      {
+        changed = true;
+        break;
+      }
+
+    // check the original value so excess digits cannot hide a negative or out-of-range input
+    if ( hundredths > maximum || hundredths == maximum && changed
+        || text.charAt( 0 ) == '-' && ( hundredths != 0 || changed ) )
+      throw new IllegalArgumentException( label + " must be between 0 and " + maximum / 100.0 );
+
+    m_adjustedScheduleInputs |= changed;
+    return changed && text.charAt( firstDiscarded ) >= '5' ? hundredths + 1 : hundredths;
   }
 
   /**************************************** processTasks *****************************************/

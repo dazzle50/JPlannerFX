@@ -73,6 +73,13 @@ public enum TaskType
     return m_end;
   }
 
+  /**************************************** hasFixedWork *****************************************/
+  public boolean hasFixedWork()
+  {
+    // report whether this ordinary task type takes a work target as input
+    return m_work;
+  }
+
   /************************************* durationBackground **************************************/
   public Paint durationBackground()
   {

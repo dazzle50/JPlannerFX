@@ -418,14 +418,12 @@ public class Task
         return "Not Task-Resources: " + Utils.objectsString( newValue );
 
       case Work:
-        // check new value is a time-span
-        if ( newValue instanceof TimeSpan ts )
-        {
-          if ( commit )
-            m_work = ts;
-          return null;
-        }
-        return "Not time-span: " + Utils.objectsString( newValue );
+        // allow undo of the first target to restore the original empty input
+        if ( newValue != null && !( newValue instanceof TimeSpan ) )
+          return "Not time-span: " + Utils.objectsString( newValue );
+        if ( commit )
+          m_work = (TimeSpan) newValue;
+        return null;
 
       case Rounding:
         // check new value is time-span, or null

@@ -214,7 +214,8 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
   protected String setValue( int dataColumn, int dataRow, Object newValue, boolean commit )
   {
     // guard both preview and commit; XML loading and exact model restoration bypass the table
-    String problem = switch ( FIELD.values()[dataColumn] )
+    FIELD field = FIELD.values()[dataColumn];
+    String problem = switch ( field )
     {
       case Cost -> "Cost is read-only";
       case Duration -> isSummary( dataRow ) ? "Summary duration is read-only" : null;
@@ -243,9 +244,9 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
       }
     }
 
-    // notify after task-type changes; title commands apply their own complete-state notification
+    // type and date edits can change the display of other cells in the same row
     problem = m_tasks.setValue( dataRow, dataColumn, newValue, commit );
-    if ( problem == null && commit && dataColumn == FIELD.Type.ordinal() )
+    if ( problem == null && commit && ( field == FIELD.Type || field == FIELD.Start || field == FIELD.End ) )
       signalRowChanged( dataRow );
 
     return problem;

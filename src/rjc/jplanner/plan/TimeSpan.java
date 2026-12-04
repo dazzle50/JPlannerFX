@@ -18,7 +18,6 @@
 
 package rjc.jplanner.plan;
 
-import java.math.BigDecimal;
 import java.util.Objects;
 
 /*************************************************************************************************/
@@ -133,23 +132,31 @@ public class TimeSpan
       int unitIndex = text.length() - 1;
       Unit unit = Unit.fromChar( text.charAt( unitIndex ) );
       int decimals = unit == Unit.SECONDS ? 0 : 2;
-      int end = unitIndex;
       int point = text.indexOf( '.' );
-      if ( point >= 0 )
-      {
-        end = Math.min( point + decimals + 1, unitIndex );
-        for ( int index = end; index < unitIndex; index++ )
-          if ( text.charAt( index ) != '0' )
-            throw new IllegalArgumentException( "Use whole seconds or at most two decimal places for other units" );
-      }
+      int wholeEnd = point < 0 ? unitIndex : point;
+      int fractionStart = point < 0 ? unitIndex : point + 1;
+      int fractionEnd = Math.min( fractionStart + decimals, unitIndex );
+      for ( int index = fractionEnd; index < unitIndex; index++ )
+        if ( text.charAt( index ) != '0' )
+          throw new IllegalArgumentException( "Use whole seconds or at most two decimal places for other units" );
 
       // validated decimals convert exactly, including the largest supported quantities
       try
       {
-        int quantity = new BigDecimal( "0" + text.substring( 0, end ) ).movePointRight( decimals ).intValueExact();
-        return ofQuantity( quantity, unit );
+        int whole = wholeEnd == 0 ? 0 : Integer.parseInt( text, 0, wholeEnd, 10 );
+        if ( decimals == 0 )
+          return ofQuantity( whole, unit );
+
+        int hundredths = 0;
+        if ( fractionStart < fractionEnd )
+        {
+          hundredths = Integer.parseInt( text, fractionStart, fractionEnd, 10 );
+          if ( fractionEnd - fractionStart == 1 )
+            hundredths *= 10;
+        }
+        return ofQuantity( Math.addExact( Math.multiplyExact( whole, 100 ), hundredths ), unit );
       }
-      catch ( ArithmeticException exception )
+      catch ( NumberFormatException | ArithmeticException exception )
       {
         throw new IllegalArgumentException( "Time-span is too large", exception );
       }

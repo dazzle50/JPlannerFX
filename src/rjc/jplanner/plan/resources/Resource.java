@@ -30,18 +30,18 @@ import rjc.table.data.types.Time;
 
 public class Resource
 {
-  private String   m_initials;  // must be unique across all resources in model
-  private String   m_name;      // free text
-  private String   m_org;       // free text
-  private String   m_group;     // free text
-  private String   m_role;      // free text
-  private String   m_alias;     // free text
-  private Date     m_start;     // date availability starts inclusive
-  private Date     m_end;       // date availability end inclusive
-  private double   m_available; // number available
-  private double   m_cost;      // cost TODO
-  private Calendar m_calendar;  // calendar for resource
-  private String   m_comment;   // free text
+  private String   m_initials;     // must be unique across all resources in model
+  private String   m_name;         // free text
+  private String   m_org;          // free text
+  private String   m_group;        // free text
+  private String   m_role;         // free text
+  private String   m_alias;        // free text
+  private Date     m_start;        // date availability starts inclusive
+  private Date     m_end;          // date availability end inclusive
+  private int      m_available100; // available quantity in hundredths
+  private double   m_cost;         // cost TODO
+  private Calendar m_calendar;     // calendar for resource
+  private String   m_comment;      // free text
 
   public enum FIELD
   {
@@ -67,7 +67,7 @@ public class Resource
   {
     // string summary
     return Utils.name( this ) + "[" + m_initials + ", " + m_name + ", " + m_org + ", " + m_group + ", " + m_role + ", "
-        + m_alias + ", " + m_start + ", " + m_end + ", " + m_available + "]";
+        + m_alias + ", " + m_start + ", " + m_end + ", " + getAvailable() + "]";
   }
 
   /***************************************** getInitials *****************************************/
@@ -104,8 +104,15 @@ public class Resource
   /**************************************** getAvailable *****************************************/
   public double getAvailable()
   {
-    // return the number of these resource's available
-    return m_available;
+    // return the available quantity for the table and XML
+    return m_available100 / 100.0;
+  }
+
+  /************************************* getAvailableHundredths **********************************/
+  public int getAvailableHundredths()
+  {
+    // return the exact capacity used by the scheduler
+    return m_available100;
   }
 
   /******************************************* getValue ******************************************/
@@ -131,7 +138,7 @@ public class Resource
       case End:
         return m_end;
       case Available:
-        return m_available;
+        return getAvailable();
       case Calendar:
         return m_calendar;
       case Comment:
@@ -253,14 +260,18 @@ public class Resource
         return "Not Date: " + Utils.objectsString( newValue );
 
       case Available:
-        // check new value is double and in range
+        // accept only finite capacities in the supported range and precision
         if ( newValue instanceof Number num )
         {
           double avail = num.doubleValue();
-          if ( avail < 0 || avail > 99999.99 )
+          if ( !Double.isFinite( avail ) || avail < 0 || avail > 99999.99 )
             return "Value not between 0 and 99999.99";
+
+          int hundredths = (int) Math.round( avail * 100 );
+          if ( avail != hundredths / 100.0 )
+            return "Availability must have at most two decimal places";
           if ( commit )
-            m_available = avail;
+            m_available100 = hundredths;
           return null;
         }
         return "Not number: " + Utils.objectsString( newValue );

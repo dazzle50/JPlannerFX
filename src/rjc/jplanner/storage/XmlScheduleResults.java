@@ -86,10 +86,7 @@ final class XmlScheduleResults
 
       var timing = task.getRetainedTiming();
       var values = task.getCalculatedValues();
-      if ( complete )
-        validateComplete( task, row, emptyProject, timing, values );
-      else if ( !stale )
-        validatePartialDates( row, timing );
+      validateResult( task, row, stale, complete, emptyProject, timing, values );
 
       xml.startElement( RESULT );
       xml.attribute( XmlLabels.XML_ID, row );
@@ -148,9 +145,9 @@ final class XmlScheduleResults
       xml.attribute( "resource-id", resource );
       xml.attribute( "start-millis", allocations.getStartMillis( row ) );
       xml.attribute( "end-millis", allocations.getEndMillis( row ) );
-      xml.attribute( "quantity", allocations.getQuantity( row ) );
-      xml.attribute( "work-millis", allocations.getWorkMillis( row ) );
-      xml.attribute( "work-days", allocations.getWorkDays( row ) );
+      xml.attribute( "quantity", plainDecimal( allocations.getQuantity( row ) ) );
+      xml.attribute( "work-millis", plainDecimal( allocations.getWorkMillis( row ) ) );
+      xml.attribute( "work-days", plainDecimal( allocations.getWorkDays( row ) ) );
       xml.endElement();
     }
   }
@@ -160,7 +157,30 @@ final class XmlScheduleResults
   {
     // omit attributes for unavailable values
     if ( value != null )
-      xml.attribute( name, value );
+      xml.attribute( name, value instanceof Double quantity ? plainDecimal( quantity ) : value );
+  }
+
+  /**************************************** plainDecimal *****************************************/
+  private static String plainDecimal( double value )
+  {
+    // expand the round-trip representation by moving the point without rounding any digits
+    String text = Double.toString( value );
+    int exponentIndex = text.indexOf( 'E' );
+    if ( exponentIndex < 0 )
+      return text;
+
+    int start = text.charAt( 0 ) == '-' ? 1 : 0;
+    int point = text.indexOf( '.' );
+    int exponent = Integer.parseInt( text, exponentIndex + 1, text.length(), 10 );
+    int shiftedPoint = point - start + exponent;
+    String sign = text.substring( 0, start );
+    String digits = text.substring( start, point ) + text.substring( point + 1, exponentIndex );
+
+    if ( shiftedPoint <= 0 )
+      return sign + "0." + "0".repeat( -shiftedPoint ) + digits;
+    if ( shiftedPoint >= digits.length() )
+      return sign + digits + "0".repeat( shiftedPoint - digits.length() );
+    return sign + digits.substring( 0, shiftedPoint ) + "." + digits.substring( shiftedPoint );
   }
 
   /********************************************* read ********************************************/
@@ -270,10 +290,7 @@ final class XmlScheduleResults
           throw new IOException( "Duplicate scheduling warning for task " + row );
 
     Task task = plan.getTask( row );
-    if ( complete )
-      validateComplete( task, row, emptyProject, timing, values );
-    else if ( !stale )
-      validatePartialDates( row, timing );
+    validateResult( task, row, stale, complete, emptyProject, timing, values );
 
     // only stale results may have fixed dates that differ from the current inputs
     if ( row == 0 )
@@ -286,6 +303,33 @@ final class XmlScheduleResults
     task.setWarnings( warnings );
   }
 
+  /**************************************** validateResult ***************************************/
+  private static void validateResult( Task task, int row, boolean stale, boolean complete, boolean emptyProject,
+      TaskTiming timing, TaskCalculatedValues values ) throws IOException
+  {
+    // validate a fresh attempt against its inputs while allowing edits alongside retained stale results
+    if ( stale )
+      return;
+
+    if ( row != 0 && task.getTaskType().hasFixedWork() )
+    {
+      TimeSpan target = (TimeSpan) task.getValue( Task.FIELD.Work.ordinal() );
+      if ( target == null )
+        throw new IOException( "Missing work target for scheduled task " + row );
+      if ( target.getUnit() != Unit.SECONDS && target.getUnit() != Unit.MINUTES && target.getUnit() != Unit.HOURS )
+        throw new IOException( "Invalid work target unit for scheduled task " + row );
+    }
+
+    if ( complete )
+      validateComplete( task, row, emptyProject, timing, values );
+    else
+    {
+      validatePartialDates( row, timing );
+      if ( values.getDuration() != null )
+        validateDuration( task, row, timing, values );
+    }
+  }
+
   /************************************* validatePartialDates ************************************/
   private static void validatePartialDates( int row, TaskTiming timing ) throws IOException
   {
@@ -293,9 +337,12 @@ final class XmlScheduleResults
     if ( timing.getRoundedEnd() != null && timing.getEndStatus() != null )
       throw new IOException( "Rounded finish conflicts with end status for scheduled task " + row );
 
-    // an entered date can still be shown with a conflict; compare validated dates only
     DateTime start = timing.getStart();
     DateTime finish = timing.getEnd();
+    if ( row != 0 && timing.getRoundedEnd() != null && ( start == null || timing.getStartStatus() != null ) )
+      throw new IOException( "Rounded finish requires a validated start for scheduled task " + row );
+
+    // compare only validated dates since an entered date can still be shown with a conflict
     if ( start != null && finish != null && timing.getStartStatus() == null && timing.getEndStatus() == null
         && start.toSerialMilliseconds() > finish.toSerialMilliseconds() )
       throw new IOException( "Finish precedes start for scheduled task " + row );
@@ -313,16 +360,27 @@ final class XmlScheduleResults
       // an empty calculation can complete without producing any project dates
       if ( timing.getStart() != null || timing.getEnd() != null || timing.getRoundedEnd() != null )
         throw new IOException( "Empty project cannot have scheduled dates" );
+      if ( values.getDuration() != null )
+        throw new IOException( "Empty project cannot have a calculated duration" );
       return;
     }
 
+    validateDuration( task, row, timing, values );
+  }
+
+  /*************************************** validateDuration ***************************************/
+  private static void validateDuration( Task task, int row, TaskTiming timing, TaskCalculatedValues values )
+      throws IOException
+  {
+    // a duration requires a validated span and the unit used by the scheduling calculation
     if ( timing.getStart() == null || timing.getRoundedEnd() == null || timing.getStartStatus() != null
         || timing.getEndStatus() != null
         || timing.getStart().toSerialMilliseconds() > timing.getEnd().toSerialMilliseconds() )
       throw new IOException( "Incomplete dates for scheduled task " + row );
 
-    // fixed periods and the project measure equivalent days independently of a stored duration target
-    Unit unit = row == 0 || task.getTaskType() == TaskType.FIXED_PERIOD ? Unit.DAYS
+    // fixed periods, fixed work and the project measure equivalent days independently of a duration target
+    TaskType type = task.getTaskType();
+    Unit unit = row == 0 || type == TaskType.FIXED_PERIOD || type.hasFixedWork() ? Unit.DAYS
         : ( (TimeSpan) task.getValue( Task.FIELD.Duration.ordinal() ) ).getUnit();
     // elapsed tasks can have complete dates while their calculated duration is unavailable in this format
     Unit expected = switch ( unit )

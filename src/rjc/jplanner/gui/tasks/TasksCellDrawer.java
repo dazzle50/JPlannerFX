@@ -24,6 +24,7 @@ import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.TimeSpan.Unit;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Task.FIELD;
+import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.plan.tasks.TaskType;
 import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.table.data.types.DateTime;
@@ -43,40 +44,74 @@ final class TasksCellDrawer extends CellDrawer
   protected String getText()
   {
     // display the task cell's input, calculated result or scheduling status
-    if ( dataRow >= 0 && ( dataColumn == FIELD.End.ordinal() || dataColumn == FIELD.Duration.ordinal()
-        || dataColumn == FIELD.Work.ordinal() ) && view.getData().getUserData() instanceof PlanContext context )
+    if ( dataRow >= 0 && ( dataColumn == FIELD.Duration.ordinal() || dataColumn == FIELD.Work.ordinal() ) )
     {
       var data = (TasksData) view.getData();
       Task task = data.getTasks().get( dataRow );
+      if ( dataRow != 0 && task.isBlank() )
+        return null;
+
       TaskType type = task.getTaskType();
-      if ( context.getPlan().getScheduleOutcome() == ScheduleOutcome.NONE )
+      boolean summary = data.isSummary( dataRow );
+      if ( dataColumn == FIELD.Work.ordinal() )
       {
-        // a fixed period can retain targets from a previous type, but its quantities require a schedule
-        if ( dataColumn != FIELD.End.ordinal() && type == TaskType.FIXED_PERIOD && !task.isBlank()
-            && !data.isSummary( dataRow ) )
-          return null;
-      }
-      else
-      {
-        if ( dataRow != 0 && task.isBlank() )
+        // ordinary fixed-work tasks show the input; measured work can be known without a finish
+        if ( !summary && type.hasFixedWork() )
           return super.getText();
-        if ( dataColumn == FIELD.End.ordinal() && ( data.isSummary( dataRow ) || !type.hasFixedEnd() ) )
-        {
-          DateTime finish = task.getDisplayEnd();
-          return finish == null ? getTimingStatus() : finish.format( context.getPlan().getDateTimeFormat() );
-        }
-        var values = task.getCalculatedValues();
-        if ( dataColumn == FIELD.Duration.ordinal() && ( data.isSummary( dataRow ) || type == TaskType.FIXED_PERIOD ) )
-          return formatQuantity( values.getDuration(), values.getDurationUnit() );
-        if ( dataColumn == FIELD.Work.ordinal() && ( data.isSummary( dataRow ) || type == TaskType.ASAP_FIXED_DURATION
-            || type == TaskType.START_ON_DURATION || type == TaskType.FIXED_PERIOD ) )
-          return formatQuantity( values.getWorkDays(), Unit.DAYS );
+        return formatQuantity( task.getCalculatedValues().getWorkDays(), Unit.DAYS );
+      }
+
+      if ( summary || type == TaskType.FIXED_PERIOD || type.hasFixedWork() )
+        return getCalculatedDurationText( task );
+
+      return hasValidDates( task.getTiming() ) ? super.getText() : null;
+    }
+
+    if ( dataRow >= 0 && dataColumn == FIELD.End.ordinal()
+        && view.getData().getUserData() instanceof PlanContext context
+        && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE )
+    {
+      var data = (TasksData) view.getData();
+      Task task = data.getTasks().get( dataRow );
+      if ( dataRow != 0 && task.isBlank() )
+        return super.getText();
+
+      if ( data.isSummary( dataRow ) || !task.getTaskType().hasFixedEnd() )
+      {
+        DateTime finish = task.getDisplayEnd();
+        return finish == null ? getTimingStatus() : finish.format( context.getPlan().getDateTimeFormat() );
       }
     }
+
     if ( value instanceof DateTime datetime && view.getData().getUserData() instanceof PlanContext context )
       return datetime.format( context.getPlan().getDateTimeFormat() );
 
     return value == null ? getTimingStatus() : super.getText();
+  }
+
+  /********************************** getCalculatedDurationText **********************************/
+  private static String getCalculatedDurationText( Task task )
+  {
+    // a retained result needs its own valid schedule and valid current dates
+    var values = task.getCalculatedValues();
+    if ( values.getDuration() == null || !hasValidDates( task.getTiming() ) )
+      return null;
+
+    var retained = task.getRetainedTiming();
+    if ( retained.getRoundedEnd() == null || !hasValidDates( retained ) )
+      return null;
+
+    return formatQuantity( values.getDuration(), values.getDurationUnit() );
+  }
+
+  /**************************************** hasValidDates *****************************************/
+  private static boolean hasValidDates( TaskTiming timing )
+  {
+    // compare instants so equivalent midnight representations and zero-length periods are valid
+    var start = timing.getStart();
+    var end = timing.getEnd();
+    return start != null && end != null && timing.getStartStatus() == null && timing.getEndStatus() == null
+        && start.toSerialMilliseconds() <= end.toSerialMilliseconds();
   }
 
   /**************************************** formatQuantity ***************************************/
@@ -145,9 +180,13 @@ final class TasksCellDrawer extends CellDrawer
       return status == null ? normal + "\nScheduled finish: " + roundedEnd.format( format ) : status + "\n" + normal;
     }
 
+    if ( dataColumn == FIELD.Duration.ordinal() )
+    {
+      String duration = getCalculatedDurationText( task );
+      return duration == null ? null : "Calculated duration: " + duration;
+    }
+
     var values = task.getCalculatedValues();
-    if ( dataColumn == FIELD.Duration.ordinal() && values.getDuration() != null )
-      return "Calculated duration: " + formatQuantity( values.getDuration(), values.getDurationUnit() );
     if ( dataColumn == FIELD.Work.ordinal() && values.getWorkDays() != null )
       return "Achieved work: " + formatQuantity( values.getWorkDays(), Unit.DAYS )
           + ( task.getWarnings().contains( TaskWarning.ZERO_WORK ) ? "\nNo work was achieved during the scheduled span."
