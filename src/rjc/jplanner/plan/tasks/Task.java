@@ -435,7 +435,7 @@ public class Task
             m_endRounding = null;
           return null;
         }
-        if ( newValue instanceof TimeSpan ts && ts.getNumber() > 0.0 )
+        if ( newValue instanceof TimeSpan ts && ts.getQuantity() > 0 )
         {
           if ( commit )
             m_endRounding = ts;

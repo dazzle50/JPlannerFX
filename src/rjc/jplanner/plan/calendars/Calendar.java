@@ -43,19 +43,6 @@ public class Calendar implements WorkingCalendar
     Name, Anchor, Exceptions, Cycle, Normal
   }
 
-  // unsupported contributing weights are calculation limits, distinct from invalid method arguments.
-  public static final class EquivalentDayPrecisionException extends IllegalArgumentException
-  {
-    private static final long serialVersionUID = 1L; // exception serialization version
-
-    /*************************************** constructor *****************************************/
-    EquivalentDayPrecisionException( String message )
-    {
-      // record the unsupported equivalent-day precision that stopped the calculation
-      super( message );
-    }
-  }
-
   /**************************************** constructor ******************************************/
   public Calendar( DayType day )
   {

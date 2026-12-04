@@ -428,7 +428,7 @@ public class Plan
   {
     // validate before assignment so a rejected default leaves the current value intact
     TimeSpan span = TimeSpan.parse( rounding );
-    if ( span != null && span.getNumber() <= 0 )
+    if ( span != null && span.getQuantity() == 0 )
       throw new IllegalArgumentException( "End rounding must be positive; use None for no rounding" );
     m_endRounding = span;
   }

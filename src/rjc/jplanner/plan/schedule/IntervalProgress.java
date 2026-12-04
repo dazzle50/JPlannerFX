@@ -118,24 +118,17 @@ final class IntervalProgress
   static long toTargetMillis( TimeSpan target )
   {
     // convert an entered target in seconds, minutes or hours to exact whole-millisecond units
-    double number = Objects.requireNonNull( target, "target" ).getNumber();
-    if ( !Double.isFinite( number ) || number < 0.0 )
-      throw new IllegalArgumentException( "Target must be finite and non-negative" );
-
-    int factor = switch ( Objects.requireNonNull( target.getUnit(), "target unit" ) )
+    Objects.requireNonNull( target, "target" );
+    int millisPerQuantity = switch ( target.getUnit() )
     {
       case SECONDS -> 1_000;
-      case MINUTES -> 60_000;
-      case HOURS -> 3_600_000;
+      case MINUTES -> 600;
+      case HOURS -> 36_000;
       default -> throw new IllegalArgumentException( "Target conversion supports seconds, minutes and hours only" );
     };
 
-    int scale = target.getUnit() == TimeSpan.Unit.SECONDS ? 1 : 100;
-    double units = Math.rint( number * scale );
-    int millisPerUnit = factor / scale;
-    if ( units > MAX_EXACT_MILLIS / millisPerUnit )
-      throw new IllegalArgumentException( "Target exceeds the supported millisecond range" );
-    return (long) units * millisPerUnit;
+    // even the maximum hour quantity fits within the exact millisecond range
+    return (long) target.getQuantity() * millisPerQuantity;
   }
 
   /*************************************** measureInterval ***************************************/

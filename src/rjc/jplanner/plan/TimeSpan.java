@@ -18,14 +18,17 @@
 
 package rjc.jplanner.plan;
 
+import java.math.BigDecimal;
+import java.util.Objects;
+
 /*************************************************************************************************/
 /********************************** Quantity of time with units **********************************/
 /*************************************************************************************************/
 
 public class TimeSpan
 {
-  private double m_num;  // number of unit periods (max 2 decimal places, except only whole seconds)
-  private Unit   m_unit; // type of periods (first letter shown in string version)
+  private int  m_quantity; // whole seconds for S, hundredths of a period for other units
+  private Unit m_unit;     // type of periods (first letter shown in string version)
 
   public enum Unit // duration units with their single-character abbreviations
   {
@@ -56,7 +59,7 @@ public class TimeSpan
   public TimeSpan()
   {
     // construct default time-span (one day)
-    m_num = 1.0;
+    m_quantity = 100;
     m_unit = Unit.DAYS;
   }
 
@@ -84,23 +87,31 @@ public class TimeSpan
       str = str.substring( 0, str.length() - 1 );
     }
 
-    // set number from remainder of string but THROWS EXCEPTION IF PARSING FAILS
-    double num = Double.parseDouble( "0" + str );
-    if ( m_unit == Unit.SECONDS )
-      m_num = Math.rint( num );
-    else
-      m_num = Math.rint( num * 100.0 ) / 100.0;
+    // retain the historical binary rounding for permissive editor and legacy duration input
+    double number = Double.parseDouble( "0" + str );
+    double quantity = Math.rint( m_unit == Unit.SECONDS ? number : number * 100.0 );
+    if ( !Double.isFinite( quantity ) || quantity < 0 )
+      throw new IllegalArgumentException( "Time-span must be finite and non-negative" );
+    if ( quantity > Integer.MAX_VALUE )
+      throw new IllegalArgumentException( "Time-span is too large" );
+    m_quantity = (int) quantity;
   }
 
   /**************************************** constructor ******************************************/
-  public TimeSpan( double num, Unit unit )
+  private TimeSpan( int quantity, Unit unit )
   {
-    // construct time-span from parameters, rounding number based on units
-    m_unit = unit;
-    if ( unit == Unit.SECONDS )
-      m_num = Math.rint( num );
-    else
-      m_num = Math.rint( num * 100.0 ) / 100.0;
+    // store an already scaled, non-negative quantity
+    m_unit = Objects.requireNonNull( unit, "time-span unit" );
+    if ( quantity < 0 )
+      throw new IllegalArgumentException( "Time-span must be non-negative" );
+    m_quantity = quantity;
+  }
+
+  /****************************************** ofQuantity *****************************************/
+  public static TimeSpan ofQuantity( int quantity, Unit unit )
+  {
+    // construct from whole seconds or hundredths of another unit
+    return new TimeSpan( quantity, unit );
   }
 
   /******************************************** parse ********************************************/
@@ -118,36 +129,42 @@ public class TimeSpan
       // require a number and a recognised unit rather than interpreting an unknown suffix
       if ( !text.matches( "(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)[SMHdwmy]" ) )
         throw new IllegalArgumentException( "Enter a time-span such as 15M or 1H, or None" );
-      TimeSpan parsed = new TimeSpan( text );
-
       // inspect decimal digits before rounding can hide excess precision; trailing zeros are harmless
+      int unitIndex = text.length() - 1;
+      Unit unit = Unit.fromChar( text.charAt( unitIndex ) );
+      int decimals = unit == Unit.SECONDS ? 0 : 2;
+      int end = unitIndex;
       int point = text.indexOf( '.' );
-      int decimals = parsed.getUnit() == Unit.SECONDS ? 0 : 2;
       if ( point >= 0 )
-        for ( int index = point + decimals + 1; index < text.length() - 1; index++ )
+      {
+        end = Math.min( point + decimals + 1, unitIndex );
+        for ( int index = end; index < unitIndex; index++ )
           if ( text.charAt( index ) != '0' )
             throw new IllegalArgumentException( "Use whole seconds or at most two decimal places for other units" );
-      value = parsed;
+      }
+
+      // validated decimals convert exactly, including the largest supported quantities
+      try
+      {
+        int quantity = new BigDecimal( "0" + text.substring( 0, end ) ).movePointRight( decimals ).intValueExact();
+        return ofQuantity( quantity, unit );
+      }
+      catch ( ArithmeticException exception )
+      {
+        throw new IllegalArgumentException( "Time-span is too large", exception );
+      }
     }
 
-    if ( !( value instanceof TimeSpan span ) || span.getUnit() == null )
-      throw new IllegalArgumentException( "Value must be a time-span or None" );
-    if ( !Double.isFinite( span.getNumber() ) || span.getNumber() < 0 )
-      throw new IllegalArgumentException( "Time-span must be finite and non-negative" );
-
-    // keep values within the integer-based formatting range so save/load preserves them
-    double maximum = span.getUnit() == Unit.SECONDS ? Integer.MAX_VALUE : Integer.MAX_VALUE / 100.0;
-    if ( span.getNumber() > maximum )
-      throw new IllegalArgumentException( "Time-span is too large" );
-
-    return copyOf( span );
+    if ( value instanceof TimeSpan span )
+      return copyOf( span );
+    throw new IllegalArgumentException( "Value must be a time-span or None" );
   }
 
   /******************************************* copyOf ********************************************/
   public static TimeSpan copyOf( TimeSpan span )
   {
     // copy mutable values so edits cannot change other tasks, defaults or saved undo values
-    return span == null ? null : new TimeSpan( span.m_num, span.m_unit );
+    return span == null ? null : new TimeSpan( span.m_quantity, span.m_unit );
   }
 
   /**************************************** toStringLong *****************************************/
@@ -155,7 +172,7 @@ public class TimeSpan
   {
     // return string version of time-span, e.g. "1 Month" or "6 Seconds"
     var units = m_unit.name().charAt( 0 ) + m_unit.name().substring( 1 ).toLowerCase();
-    if ( m_num == 1.0 )
+    if ( m_quantity == ( m_unit == Unit.SECONDS ? 1 : 100 ) )
       units = units.substring( 0, units.length() - 1 ); // singular form if number is 1
     return numberString() + " " + units;
   }
@@ -168,16 +185,15 @@ public class TimeSpan
     return numberString() + " " + m_unit.abbreviation();
   }
 
+  /****************************************** numberString ***************************************/
   private String numberString()
   {
-    // return number as string, rounded to 2 decimal places except for seconds
+    // format the stored whole seconds or split the hundredths into whole and fractional parts
     if ( m_unit == Unit.SECONDS )
-      return Integer.toString( (int) m_num ); // no decimal places for seconds
+      return Integer.toString( m_quantity );
 
-    // when not seconds, convert to fixed-point integer (e.g. 1.23 -> 123)
-    int fixed = (int) Math.round( m_num * 100 );
-    int whole = fixed / 100;
-    int frac = fixed % 100;
+    int whole = m_quantity / 100;
+    int frac = m_quantity % 100;
 
     // build string manually
     StringBuilder sb = new StringBuilder( 8 );
@@ -204,17 +220,30 @@ public class TimeSpan
   /******************************************* setUnit *******************************************/
   public void setUnit( Unit units )
   {
-    // set time-span units
+    // keep the number of periods when changing units, with ties to even for whole seconds
+    Objects.requireNonNull( units, "time-span unit" );
+    if ( m_unit == Unit.SECONDS && units != Unit.SECONDS )
+    {
+      if ( m_quantity > Integer.MAX_VALUE / 100 )
+        throw new IllegalArgumentException( "Time-span is too large" );
+      m_quantity *= 100;
+    }
+    else if ( m_unit != Unit.SECONDS && units == Unit.SECONDS )
+    {
+      int seconds = m_quantity / 100;
+      int remainder = m_quantity % 100;
+      if ( remainder > 50 || ( remainder == 50 && seconds % 2 != 0 ) )
+        seconds++;
+      m_quantity = seconds;
+    }
     m_unit = units;
-    if ( units == Unit.SECONDS )
-      m_num = Math.rint( m_num );
   }
 
-  /****************************************** getNumber ******************************************/
-  public double getNumber()
+  /***************************************** getQuantity *****************************************/
+  public int getQuantity()
   {
-    // return time-span number
-    return m_num;
+    // return whole seconds for S or hundredths of a period for other units
+    return m_quantity;
   }
 
   /******************************************* equals ********************************************/
@@ -223,7 +252,7 @@ public class TimeSpan
   {
     // return true if this time-span and other time-span are same
     if ( other instanceof TimeSpan ts )
-      return m_unit == ts.m_unit && Math.abs( m_num - ts.m_num ) < 0.001;
+      return m_unit == ts.m_unit && m_quantity == ts.m_quantity;
 
     return false;
   }

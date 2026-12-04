@@ -107,7 +107,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
     if ( dataColumn == FIELD.Name.ordinal() )
       return day.getName();
     if ( dataColumn == FIELD.Work.ordinal() )
-      return day.getEquivalentDays();
+      return day.getEquivalentDayHundredths() / 100.0;
     if ( dataColumn == FIELD.Periods.ordinal() )
       return day.getWorkPeriods().size();
 
@@ -153,14 +153,19 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
 
       if ( dataColumn == FIELD.Work.ordinal() )
       {
-        // check equivalent-day weight is a valid number
+        // convert the editor's decimal weight to exact hundredths
         if ( !( newValue instanceof Double weight ) )
           throw new IllegalArgumentException( "Work must be a number" );
-        DayType.validateEquivalentDays( weight );
+        if ( !Double.isFinite( weight ) || weight < 0 || weight > 9.99 )
+          throw new IllegalArgumentException( "Work must be finite and between 0 and 9.99" );
 
-        if ( commit && Double.compare( day.getEquivalentDays(), weight ) != 0 )
+        int hundredths = (int) Math.rint( weight * 100 );
+        if ( hundredths / 100.0 != weight )
+          throw new IllegalArgumentException( "Work must have at most two decimal places" );
+
+        if ( commit && day.getEquivalentDayHundredths() != hundredths )
         {
-          day.setEquivalentDays( weight );
+          day.setEquivalentDayHundredths( hundredths );
           markScheduleOutOfDate();
         }
         return null;

@@ -43,27 +43,35 @@ final class TasksCellDrawer extends CellDrawer
   protected String getText()
   {
     // display the task cell's input, calculated result or scheduling status
-    if ( dataRow >= 0
-        && ( dataColumn == FIELD.End.ordinal() || dataColumn == FIELD.Duration.ordinal()
-            || dataColumn == FIELD.Work.ordinal() )
-        && view.getData().getUserData() instanceof PlanContext context
-        && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE )
+    if ( dataRow >= 0 && ( dataColumn == FIELD.End.ordinal() || dataColumn == FIELD.Duration.ordinal()
+        || dataColumn == FIELD.Work.ordinal() ) && view.getData().getUserData() instanceof PlanContext context )
     {
       var data = (TasksData) view.getData();
       Task task = data.getTasks().get( dataRow );
-      if ( dataRow != 0 && task.isBlank() )
-        return super.getText();
-      var values = task.getCalculatedValues();
-      if ( dataColumn == FIELD.End.ordinal() && ( data.isSummary( dataRow ) || !task.getTaskType().hasFixedEnd() ) )
+      TaskType type = task.getTaskType();
+      if ( context.getPlan().getScheduleOutcome() == ScheduleOutcome.NONE )
       {
-        DateTime finish = task.getDisplayEnd();
-        return finish == null ? getTimingStatus() : finish.format( context.getPlan().getDateTimeFormat() );
+        // a fixed period can retain targets from a previous type, but its quantities require a schedule
+        if ( dataColumn != FIELD.End.ordinal() && type == TaskType.FIXED_PERIOD && !task.isBlank()
+            && !data.isSummary( dataRow ) )
+          return null;
       }
-      if ( dataColumn == FIELD.Duration.ordinal() && data.isSummary( dataRow ) )
-        return formatQuantity( values.getDuration(), values.getDurationUnit() );
-      if ( dataColumn == FIELD.Work.ordinal() && ( data.isSummary( dataRow )
-          || task.getTaskType() == TaskType.ASAP_FIXED_DURATION || task.getTaskType() == TaskType.START_ON_DURATION ) )
-        return formatQuantity( values.getWorkDays(), Unit.DAYS );
+      else
+      {
+        if ( dataRow != 0 && task.isBlank() )
+          return super.getText();
+        if ( dataColumn == FIELD.End.ordinal() && ( data.isSummary( dataRow ) || !type.hasFixedEnd() ) )
+        {
+          DateTime finish = task.getDisplayEnd();
+          return finish == null ? getTimingStatus() : finish.format( context.getPlan().getDateTimeFormat() );
+        }
+        var values = task.getCalculatedValues();
+        if ( dataColumn == FIELD.Duration.ordinal() && ( data.isSummary( dataRow ) || type == TaskType.FIXED_PERIOD ) )
+          return formatQuantity( values.getDuration(), values.getDurationUnit() );
+        if ( dataColumn == FIELD.Work.ordinal() && ( data.isSummary( dataRow ) || type == TaskType.ASAP_FIXED_DURATION
+            || type == TaskType.START_ON_DURATION || type == TaskType.FIXED_PERIOD ) )
+          return formatQuantity( values.getWorkDays(), Unit.DAYS );
+      }
     }
     if ( value instanceof DateTime datetime && view.getData().getUserData() instanceof PlanContext context )
       return datetime.format( context.getPlan().getDateTimeFormat() );
@@ -114,13 +122,25 @@ final class TasksCellDrawer extends CellDrawer
     if ( dataColumn == FIELD.End.ordinal() )
     {
       String status = timing.getEndStatus();
-      DateTime normalEnd = timing.getEnd();
-      DateTime roundedEnd = timing.getRoundedEnd();
-      if ( normalEnd == null || normalEnd.equals( roundedEnd ) || status == null && roundedEnd == null
-          || !( data.getUserData() instanceof PlanContext context ) )
+      if ( !( data.getUserData() instanceof PlanContext context ) )
         return status;
 
-      String format = context.getPlan().getDateTimeFormat();
+      DateTime normalEnd = timing.getEnd();
+      var plan = context.getPlan();
+      String format = plan.getDateTimeFormat();
+      if ( plan.isScheduleOutOfDate() && task.getTaskType() == TaskType.FIXED_PERIOD && !data.isSummary( dataRow ) )
+      {
+        // use the finish still shown on the Gantt alongside the editable end
+        DateTime retainedFinish = task.getDisplayEnd();
+        if ( retainedFinish != null )
+          return "Entered end: " + ( normalEnd == null ? "(blank)" : normalEnd.format( format ) )
+              + "\nScheduled finish (out of date): " + retainedFinish.format( format );
+      }
+
+      DateTime roundedEnd = timing.getRoundedEnd();
+      if ( normalEnd == null || normalEnd.equals( roundedEnd ) || status == null && roundedEnd == null )
+        return status;
+
       String normal = "Normal finish: " + normalEnd.format( format );
       return status == null ? normal + "\nScheduled finish: " + roundedEnd.format( format ) : status + "\n" + normal;
     }

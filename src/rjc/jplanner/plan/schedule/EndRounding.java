@@ -49,14 +49,8 @@ final class EndRounding
     if ( rounding == null )
       return normalFinish;
 
-    Unit unit = Objects.requireNonNull( rounding.getUnit(), "rounding unit" );
-    double number = rounding.getNumber();
-    int scale = unit == Unit.SECONDS ? 1 : 100;
-    if ( !Double.isFinite( number ) || number <= 0.0 || number > Integer.MAX_VALUE / (double) scale )
-      throw new IllegalArgumentException( "End rounding must be finite, positive and within the input range" );
-
-    // reconstruct entered seconds/hundredths once, before converting either fixed or calendar units.
-    long quantity = (long) Math.rint( number * scale );
+    Unit unit = rounding.getUnit();
+    long quantity = rounding.getQuantity();
     if ( quantity == 0 )
       throw new IllegalArgumentException( "End rounding must be at least one second or one hundredth of another unit" );
 

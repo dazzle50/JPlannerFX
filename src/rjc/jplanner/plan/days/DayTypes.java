@@ -146,9 +146,10 @@ public final class DayTypes implements Iterable<DayType>
     // calendar defaults rely on this ordering when resolving their initial day references.
     clear();
     add( new DayType( "Non working", 0, List.of() ) );
-    add( new DayType( "Standard work day", 1, List.of( WorkPeriod.ofHours( 9, 13 ), WorkPeriod.ofHours( 14, 18 ) ) ) );
-    add( new DayType( "Morning only", .5, List.of( WorkPeriod.ofHours( 9, 13 ) ) ) );
-    add( new DayType( "Evening shift", .6, List.of( WorkPeriod.ofHours( 18, 22 ) ) ) );
-    add( new DayType( "24H day", 1.5, List.of( WorkPeriod.ofHours( 0, 24 ) ) ) );
+    add( new DayType( "Standard work day", 100,
+        List.of( WorkPeriod.ofHours( 9, 13 ), WorkPeriod.ofHours( 14, 18 ) ) ) );
+    add( new DayType( "Morning only", 50, List.of( WorkPeriod.ofHours( 9, 13 ) ) ) );
+    add( new DayType( "Evening shift", 60, List.of( WorkPeriod.ofHours( 18, 22 ) ) ) );
+    add( new DayType( "24H day", 150, List.of( WorkPeriod.ofHours( 0, 24 ) ) ) );
   }
 }

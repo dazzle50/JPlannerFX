@@ -574,6 +574,20 @@ public final class AllocationStore
     /***************************************** constructor *****************************************/
     public Builder( List<Task> tasks, List<Resource> resources, int initialCapacity )
     {
+      // validate new allocations against the captured inputs of the run
+      this( tasks, resources, initialCapacity, true );
+    }
+
+    /*************************************** forRetainedResults ************************************/
+    public static Builder forRetainedResults( List<Task> tasks, List<Resource> resources )
+    {
+      // restore cached rows independently of assignments the user may have edited since the run
+      return new Builder( tasks, resources, 16, false );
+    }
+
+    /***************************************** constructor *****************************************/
+    private Builder( List<Task> tasks, List<Resource> resources, int initialCapacity, boolean checkAssignments )
+    {
       // capture participant identities and allocate private buffers for a single-use interval builder
       if ( initialCapacity < 0 || initialCapacity > MAX_CAPACITY )
         throw new IllegalArgumentException( "Invalid allocation capacity" );
@@ -589,7 +603,7 @@ public final class AllocationStore
         Task task = Objects.requireNonNull( m_tasks[index], "task" );
         if ( m_tasksByIdentity.put( task, index ) != null )
           throw new IllegalArgumentException( "Duplicate task identity" );
-        m_assigned[index] = task.getValue( Task.FIELD.Resources.ordinal() ) != null;
+        m_assigned[index] = checkAssignments && task.getValue( Task.FIELD.Resources.ordinal() ) != null;
       }
       for ( int index = 0; index < m_resources.length; index++ )
         if ( m_resourcesByIdentity.put( Objects.requireNonNull( m_resources[index], "resource" ), index ) != null )
@@ -623,7 +637,7 @@ public final class AllocationStore
       // validate and append a measured interval, returning its builder row for later progress updates
       checkActive();
       validateIntervalStart( task, resource, start, quantity );
-      validateMeasuredEnd( start, end, workMillis, workDays );
+      validateMeasuredEnd( resource, start, end, workMillis, workDays );
       return appendInterval( task, resource, start, end, quantity, workMillis, workDays );
     }
 
@@ -642,7 +656,7 @@ public final class AllocationStore
       // advance a builder row's end and cumulative credits without changing its start or occupied quantity
       checkActive();
       Objects.checkIndex( row, m_size );
-      validateMeasuredEnd( m_starts[row], end, workMillis, workDays );
+      validateMeasuredEnd( m_resourceIndexes[row], m_starts[row], end, workMillis, workDays );
       if ( end < m_ends[row] || workMillis < m_workMillis[row] || workDays < m_workDays[row] )
         throw new IllegalArgumentException( "Measured allocation progress cannot move backwards" );
       m_ends[row] = end;
@@ -665,13 +679,15 @@ public final class AllocationStore
     }
 
     /************************************* validateMeasuredEnd *************************************/
-    private static void validateMeasuredEnd( long start, long end, double workMillis, double workDays )
+    private static void validateMeasuredEnd( int resource, long start, long end, double workMillis, double workDays )
     {
       // validate a positive measured interval and finite non-negative work credits
       if ( end <= start || end > DateTime.MAX_VALUE.toSerialMilliseconds() )
         throw new IllegalArgumentException( "Allocation dates must form a supported positive interval" );
       if ( !Double.isFinite( workMillis ) || workMillis < 0 || !Double.isFinite( workDays ) || workDays < 0 )
         throw new IllegalArgumentException( "Allocation work must be finite and non-negative" );
+      if ( resource == 0 && ( workMillis != 0.0 || workDays != 0.0 ) )
+        throw new IllegalArgumentException( "Unassigned allocations must have zero work credit" );
     }
 
     /**************************************** appendInterval ***************************************/

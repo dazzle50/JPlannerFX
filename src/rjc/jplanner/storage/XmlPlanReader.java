@@ -19,6 +19,8 @@
 package rjc.jplanner.storage;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 
@@ -43,9 +45,10 @@ import rjc.table.data.types.Time;
 
 public final class XmlPlanReader
 {
-  private Plan            m_plan;         // plan currently being populated
-  private XMLStreamReader m_xml;          // underlying StAX cursor for this read
-  private String          m_calendarName; // name of default calendar, resolved once loading finishes
+  private Plan            m_plan;           // plan currently being populated
+  private XMLStreamReader m_xml;            // underlying StAX cursor for this read
+  private String          m_calendarName;   // name of default calendar, resolved once loading finishes
+  private boolean         m_roundedDayWork; // whether loading adjusted any day weight
 
   /******************************************** read *********************************************/
   public Plan read( XMLStreamReader xml ) throws Exception
@@ -59,6 +62,7 @@ public final class XmlPlanReader
     m_plan = new Plan();
     m_xml = xml;
     m_calendarName = null;
+    m_roundedDayWork = false;
 
     // populate a new plan so a failed load leaves the plan owned by PlanContext unchanged
     m_plan.getDayTypes().clear();
@@ -82,6 +86,10 @@ public final class XmlPlanReader
           throw new IOException( "Missing tasks-data containing project task 0" );
         if ( !scheduleRead )
           finishLoad();
+
+        // retained results were calculated using the original weights
+        if ( m_roundedDayWork )
+          m_plan.markScheduleOutOfDate();
         return m_plan;
       }
 
@@ -268,8 +276,15 @@ public final class XmlPlanReader
       }
     }
 
+    // check the original range before rounding legacy weights to integer hundredths
+    if ( !Double.isFinite( work ) || work < 0 || work > 9.99 )
+      throw new IllegalArgumentException( "Work must be finite and between 0 and 9.99" );
+
+    int hundredths = BigDecimal.valueOf( work ).movePointRight( 2 ).setScale( 0, RoundingMode.HALF_UP ).intValueExact();
+    m_roundedDayWork |= hundredths / 100.0 != work;
+
     // construct a complete validated definition before changing the collection.
-    var day = new DayType( name, work, periods );
+    var day = new DayType( name, hundredths, periods );
     m_plan.getDayTypes().add( day );
   }
 

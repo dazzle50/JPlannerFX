@@ -35,17 +35,18 @@ public final class DayType
   }
 
   // day-type instances keep their identity throughout editing and undo
-  private String           m_name;           // name of day type
+  private String           m_name;                    // name of day type
   // configured weight is independent of clock duration, including for an empty day.
-  private double           m_equivalentDays; // configured equivalent days worked
-  private List<WorkPeriod> m_periods;        // immutable list of work periods
-  private int              m_workingMillis;  // cached working duration in milliseconds
+  private int              m_equivalentDayHundredths; // configured equivalent-day weight in hundredths
+  private List<WorkPeriod> m_periods;                 // immutable list of work periods
+  private int              m_workingMillis;           // cached working duration in milliseconds
 
   /***************************************** constructor *****************************************/
-  public DayType( String name, double equivalentDays, List<WorkPeriod> periods )
+  public DayType( String name, int equivalentDayHundredths, List<WorkPeriod> periods )
   {
+    // initialise the name, work weight and periods through their validators
     updateName( name );
-    setEquivalentDays( equivalentDays );
+    setEquivalentDayHundredths( equivalentDayHundredths );
     setWorkPeriods( periods );
   }
 
@@ -57,14 +58,6 @@ public final class DayType
     if ( cleaned.isEmpty() || cleaned.length() > 40 )
       throw new IllegalArgumentException( "Name length not between 1 and 40 characters" );
     return cleaned;
-  }
-
-  /*********************************** validateEquivalentDays ************************************/
-  public static void validateEquivalentDays( double value )
-  {
-    // range comparisons alone would let NaN through because both comparisons would be false.
-    if ( !Double.isFinite( value ) || value < 0 || value > 9.99 )
-      throw new IllegalArgumentException( "Work must be finite and between 0 and 9.99" );
   }
 
   /************************************** validatedPeriods ***************************************/
@@ -110,17 +103,21 @@ public final class DayType
     return m_name;
   }
 
-  /************************************** getEquivalentDays **************************************/
-  public double getEquivalentDays()
+  /********************************* getEquivalentDayHundredths **********************************/
+  public int getEquivalentDayHundredths()
   {
-    return m_equivalentDays;
+    // return the exact weight for equivalent-day duration calculations
+    return m_equivalentDayHundredths;
   }
 
-  /************************************** setEquivalentDays **************************************/
-  public void setEquivalentDays( double value )
+  /********************************* setEquivalentDayHundredths **********************************/
+  public void setEquivalentDayHundredths( int hundredths )
   {
-    validateEquivalentDays( value );
-    m_equivalentDays = value;
+    // validate the weight before replacing it
+    if ( hundredths < 0 || hundredths > 999 )
+      throw new IllegalArgumentException( "Work must be finite and between 0 and 9.99" );
+
+    m_equivalentDayHundredths = hundredths;
   }
 
   /*************************************** getWorkPeriods ****************************************/
@@ -214,8 +211,10 @@ public final class DayType
   // equivalent days are proportional to working time; an empty day contributes nothing.
   public double equivalentDaysBetween( Time from, Time to )
   {
+    // prorate the day weight without rounding the measured work to hundredths
     int millis = workingMillisBetween( from, to );
-    return m_workingMillis == 0 || millis == 0 ? 0.0 : (double) millis / m_workingMillis * m_equivalentDays;
+    return m_workingMillis == 0 || millis == 0 ? 0.0
+        : (double) millis / m_workingMillis * ( m_equivalentDayHundredths / 100.0 );
   }
 
   /************************************ advanceWorkingMillis *************************************/

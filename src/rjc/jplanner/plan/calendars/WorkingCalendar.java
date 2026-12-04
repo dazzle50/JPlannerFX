@@ -19,6 +19,7 @@
 package rjc.jplanner.plan.calendars;
 
 import java.util.Objects;
+import java.util.function.DoubleConsumer;
 
 import rjc.jplanner.plan.days.DayType;
 import rjc.jplanner.plan.days.DayType.Direction;
@@ -185,6 +186,15 @@ public interface WorkingCalendar
   // zero preserves from; null means insufficient progress within the inclusive limit, not impossibility.
   default DateTime advanceEquivalentDays( DateTime from, int quantity100ths, DateTime limit )
   {
+    // calculate the represented finish when the caller only needs the date
+    return advanceEquivalentDays( from, quantity100ths, limit, null );
+  }
+
+  /************************************ advanceEquivalentDays ************************************/
+  // report the productive fraction when completion falls inside the final represented millisecond.
+  default DateTime advanceEquivalentDays( DateTime from, int quantity100ths, DateTime limit,
+      DoubleConsumer fractionalCompletion )
+  {
     // consume the day target using calendar weights and available working time
     validateSearch( from, limit, Direction.FORWARD );
     if ( quantity100ths < 0 )
@@ -203,15 +213,9 @@ public interface WorkingCalendar
       int boundary = (int) Math.min( Time.MILLIS_PER_DAY, last - midnight );
       DayType day = getDayType( date );
       int available = day.workingMillisBetween( time, Time.ofMilliseconds( boundary ) );
-      double weight = day.getEquivalentDays();
-      if ( available > 0 && weight > 0 )
+      int weight100ths = day.getEquivalentDayHundredths();
+      if ( available > 0 && weight100ths > 0 )
       {
-        int weight100ths = (int) Math.rint( weight * 100 );
-        // preserve finer editable weights; this bounded calculation supports exact hundredths only.
-        if ( weight100ths / 100.0 != weight )
-          throw new Calendar.EquivalentDayPrecisionException(
-              "Day type '" + day.getName() + "' has unsupported equivalent-day precision; expected hundredths" );
-
         if ( scaleMillis == 0 )
         {
           // only the first contributing date can be partial before another date is visited.
@@ -220,8 +224,7 @@ public interface WorkingCalendar
           remaining = (long) quantity100ths * scaleMillis;
           long capacity = (long) weight100ths * available;
           if ( remaining <= capacity )
-            return DateTime.of( date,
-                day.advanceWorkingMillis( time, (int) Math.ceilDiv( remaining, weight100ths ), Direction.FORWARD ) );
+            return equivalentDayFinish( date, time, day, remaining, weight100ths, fractionalCompletion );
           remaining -= capacity;
         }
         else
@@ -230,10 +233,10 @@ public interface WorkingCalendar
           if ( remaining <= capacity )
           {
             // this product is at most 999 * MILLIS_PER_DAY squared, which fits in a long.
-            int required = (int) Math.ceilDiv( remaining * day.getWorkingMillis(), capacity );
-            if ( required > available )
+            long required = remaining * day.getWorkingMillis();
+            if ( required > capacity * available )
               return null;
-            return DateTime.of( date, day.advanceWorkingMillis( time, required, Direction.FORWARD ) );
+            return equivalentDayFinish( date, time, day, required, capacity, fractionalCompletion );
           }
           remaining -= capacity;
         }
@@ -245,6 +248,21 @@ public interface WorkingCalendar
       date = date.plusDays( 1 );
       time = Time.MIN_VALUE;
     }
+  }
+
+  /************************************** equivalentDayFinish *************************************/
+  private static DateTime equivalentDayFinish( Date date, Time time, DayType day, long numerator, long denominator,
+      DoubleConsumer fractionalCompletion )
+  {
+    // keep exact arithmetic for the finish and share any fractional millisecond with work measurement
+    int millis = (int) Math.ceilDiv( numerator, denominator );
+    if ( fractionalCompletion != null )
+    {
+      long fraction = numerator % denominator;
+      if ( fraction != 0 )
+        fractionalCompletion.accept( (double) fraction / denominator );
+    }
+    return DateTime.of( date, day.advanceWorkingMillis( time, millis, Direction.FORWARD ) );
   }
 
   /*************************************** validateSearch ****************************************/

@@ -64,9 +64,9 @@ public final class Schedule
     Utils.trace( "SCHEDULE PREFLIGHT begin" );
     try
     {
-      var calculation = new TaskDateCalculation( plan );
-      Utils.trace( "SCHEDULE PREFLIGHT complete", "tasks=", calculation.getTaskCount(), "applied=false",
-          "calculation=not implemented" );
+      var calculation = new TaskDateCalculation( plan, false, true );
+      validateProject( plan.getTask( 0 ) );
+      Utils.trace( "SCHEDULE PREFLIGHT complete", "tasks=", calculation.getTaskCount(), "applied=false" );
     }
     catch ( RuntimeException failure )
     {
@@ -78,8 +78,8 @@ public final class Schedule
   /******************************************** apply ********************************************/
   public static void apply( Plan plan )
   {
-    // apply the automatic run with a shared visit budget and the stored date range as its outer limit
-    apply( plan, DateTime.MAX_VALUE, new TaskDateCalculation( plan, true ) );
+    // apply the automatic run with bounded calendar and allocation work across the stored date range
+    apply( plan, DateTime.MAX_VALUE, new TaskDateCalculation( plan, true, true ) );
   }
 
   /****************************************** schedule *******************************************/
@@ -87,7 +87,7 @@ public final class Schedule
   public static void schedule( Plan plan, DateTime limit )
   {
     // apply an attempt within the caller's inclusive horizon after workload admission
-    apply( plan, limit, new TaskDateCalculation( plan ) );
+    apply( plan, limit, new TaskDateCalculation( plan, false, true ) );
   }
 
   /******************************************** apply ********************************************/
@@ -98,14 +98,7 @@ public final class Schedule
 
     // reject unsupported inputs or workload before discarding the previous result
     Task project = plan.getTask( 0 );
-    if ( project.getValue( Task.FIELD.Resources.ordinal() ) != null )
-      throw new IllegalArgumentException( "Project resource assignments are not supported in scheduling" );
-    var predecessors = project.getPredecessors();
-    if ( predecessors != null && predecessors.size() > 0 )
-      throw new IllegalArgumentException( "Project predecessors are not supported in scheduling" );
-    var rounding = TimeSpan.parse( project.getValue( Task.FIELD.Rounding.ordinal() ) );
-    if ( rounding != null && rounding.getNumber() <= 0 )
-      throw new IllegalArgumentException( "Project end rounding must be positive or absent" );
+    TimeSpan rounding = validateProject( project );
     var deadline = (DateTime) project.getValue( Task.FIELD.Deadline.ordinal() );
     var admission = calculation.admitResultsWithProject( limit );
 
@@ -116,7 +109,7 @@ public final class Schedule
       TaskResult projectResult = calculation.calculateProjectResult( limit, rounding, deadline );
 
       // report a plan-wide stop ahead of local failures, which remain visible on the affected tasks
-      String reason = calculation.getCalendarLimitReason();
+      String reason = calculation.getCalculationLimitReason();
       if ( reason == null && staged.firstFailure() != null )
         reason = staged.firstFailure().getMessage();
       if ( reason == null && calculation.getTaskCount() > 0 && projectResult.timing().getRoundedEnd() == null )
@@ -135,7 +128,8 @@ public final class Schedule
       project.setCalculatedValues( projectResult.values() );
       project.setWarnings( projectResult.warnings() );
 
-      // advertise the result only after all calculated fields and the empty allocation store are in place
+      // advertise the result only after all calculated fields and measured allocations are in place
+      plan.setAllocations( staged.allocations() );
       plan.setScheduleOutcome( reason == null ? ScheduleOutcome.COMPLETE : ScheduleOutcome.PARTIAL, reason );
       Utils.trace( "SCHEDULE applied", "tasks=", staged.results().size(), plan.getScheduleOutcome(), reason );
     }
@@ -144,6 +138,21 @@ public final class Schedule
       abort( plan, failure );
       throw failure;
     }
+  }
+
+  /**************************************** validateProject ***************************************/
+  private static TimeSpan validateProject( Task project )
+  {
+    // apply the same project-row restrictions in preflight and before starting a run
+    if ( project.getValue( Task.FIELD.Resources.ordinal() ) != null )
+      throw new IllegalArgumentException( "Project resource assignments are not supported in scheduling" );
+    var predecessors = project.getPredecessors();
+    if ( predecessors != null && predecessors.size() > 0 )
+      throw new IllegalArgumentException( "Project predecessors are not supported in scheduling" );
+    TimeSpan rounding = TimeSpan.parse( project.getValue( Task.FIELD.Rounding.ordinal() ) );
+    if ( rounding != null && rounding.getQuantity() == 0 )
+      throw new IllegalArgumentException( "Project end rounding must be positive or absent" );
+    return rounding;
   }
 
   /******************************************** abort ********************************************/
@@ -222,32 +231,36 @@ public final class Schedule
   // strict internal staging; callers must serialize model edits throughout this calculation.
   static Map<Task, TaskResult> stageTaskResults( Plan plan, DateTime limit )
   {
-    return stageTaskResults( plan, limit, false );
+    // return the task fields from a complete staged result
+    return stageMeasuredTaskResults( plan, limit, false ).results();
   }
 
   /*********************************** stagePartialTaskResults ***********************************/
   // retain validated partial fields and continue independent tasks without applying results.
   static Map<Task, TaskResult> stagePartialTaskResults( Plan plan, DateTime limit )
   {
-    return stageTaskResults( plan, limit, true );
+    // return the task fields from any validated staged result
+    return stageMeasuredTaskResults( plan, limit, true ).results();
   }
 
-  /************************************** stageTaskResults ***************************************/
-  private static Map<Task, TaskResult> stageTaskResults( Plan plan, DateTime limit, boolean partial )
+  /********************************** stageMeasuredTaskResults ***********************************/
+  static TaskDateCalculation.StagedResults<TaskResult> stageMeasuredTaskResults( Plan plan, DateTime limit,
+      boolean partial )
   {
+    // stage task fields and their measured intervals together without applying them to the plan
     Utils.trace( "SCHEDULE RESULTS begin", "limit=", limit, "partial=", partial );
     try
     {
       Objects.requireNonNull( plan, "plan" );
       Objects.requireNonNull( limit, "limit" );
-      var staged = new TaskDateCalculation( plan ).admitResults( limit ).calculate();
+      var staged = new TaskDateCalculation( plan, false, true ).admitResults( limit ).calculate();
       IllegalArgumentException failure = staged.firstFailure();
       if ( failure != null && !partial )
         throw failure;
       Map<Task, TaskResult> results = staged.results();
       Utils.trace( failure == null ? "SCHEDULE RESULTS complete" : "SCHEDULE RESULTS partial", "tasks=", results.size(),
           "limit=", limit, "applied=false" );
-      return results;
+      return staged;
     }
     catch ( RuntimeException failure )
     {

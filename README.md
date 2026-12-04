@@ -4,7 +4,7 @@ JPlannerFX is an open-source desktop project planner built with JavaFX and JTabl
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Release](https://img.shields.io/github/v/release/dazzle50/JPlannerFX)](https://github.com/dazzle50/JPlannerFX/releases)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/dazzle50/JPlannerFX)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-6E56CF)](https://deepwiki.com/dazzle50/JPlannerFX)
 
 ## Tasks and Gantt
 
@@ -27,7 +27,7 @@ Define day types with one or more working periods and a weight in equivalent wor
 3. Choose **Edit → Schedule** or press **F9**. The second task starts at or after the first task's scheduled finish. Right-click the Gantt chart and choose **Fit all** to see both tasks.
 4. To review the result, check **Schedule** on the **Plan** tab. Editing a duration leaves the existing dates visible and marks the result **Out of date** until you schedule again.
 
-The current scheduler supports flat, unassigned **ASAP - duration** and **Start on - duration** tasks with finish-to-start and start-to-start dependencies. It supports zero lag, positive working seconds/minutes/hours and positive elapsed weeks/months/years. Resource allocation, fixed-work and fixed-period scheduling, and automatic scheduling of nested task groups are still in development.
+The scheduler supports flat **ASAP - duration**, **Start on - duration** and unassigned **Fixed period** tasks with finish-to-start and start-to-start dependencies. Duration tasks can use distinct named resources, and saved plans retain measured work and allocations. The supported lags are zero, positive working seconds/minutes/hours and positive elapsed weeks/months/years. Fixed period keeps the entered Start and End and displays the calculated duration in equivalent working days. Group assignments, fixed-work scheduling and automatic scheduling of nested task groups are still in development.
 
 ## Getting started
 
@@ -61,6 +61,12 @@ java --module-path "$PATH_TO_FX" --add-modules javafx.controls -jar JPlannerFX.j
 2. Add the JTableFX library to the classpath. The [Eclipse project configuration](.classpath) expects `lib/JTableFX 2026-11-12.jar`, which is a local dependency. Use the matching snapshot or build a compatible JAR from [JTableFX](https://github.com/dazzle50/JTableFX) and update the library entry.
 3. If JavaFX is installed separately, add the JavaFX SDK libraries to the module path and configure the launch with `--module-path` and `--add-modules javafx.controls`.
 4. Run `rjc.jplanner.Main` as a Java application.
+
+## Scheduling development
+
+- [Scheduling design](SCHEDULING_DESIGN.md) and [acceptance examples](SCHEDULING_ACCEPTANCE_EXAMPLES.md)
+- [Roadmap](SCHEDULING_ROADMAP.md) and open decisions
+- [Regression test guide](test/README.md)
 
 ## Licence
 

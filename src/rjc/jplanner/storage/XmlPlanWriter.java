@@ -73,7 +73,7 @@ public final class XmlPlanWriter
 
       xml.attribute( XmlLabels.XML_ID, id++ );
       xml.attribute( XmlLabels.XML_NAME, day.getName() );
-      xml.attribute( XmlLabels.XML_WORK, day.getEquivalentDays() );
+      xml.attribute( XmlLabels.XML_WORK, day.getEquivalentDayHundredths() / 100.0 );
 
       // write work periods
       int pid = 0;

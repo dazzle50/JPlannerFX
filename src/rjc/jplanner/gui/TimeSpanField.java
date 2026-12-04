@@ -35,7 +35,7 @@ import rjc.table.signal.ObservableStatus.Level;
 
 public class TimeSpanField extends ButtonField
 {
-  private final DecimalFormat m_format;               // numeric display format
+  private final DecimalFormat m_format;               // format numeric values from the spin control
   private TimeSpan            m_span;                 // last valid time-span, null when blank
   private Unit                m_unit  = Unit.SECONDS; // selected unit, retained while blank
   private boolean             m_updating;             // suppress parsing while normalising text
@@ -49,7 +49,6 @@ public class TimeSpanField extends ButtonField
     setButtonType( ButtonType.UP_DOWN );
 
     m_format = new DecimalFormat( "0", DecimalFormatSymbols.getInstance( Locale.ROOT ) );
-    m_format.setMaximumIntegerDigits( 6 );
 
     textProperty().addListener( ( property, oldText, newText ) -> checkText() );
     focusedProperty().addListener( ( property, oldFocus, newFocus ) -> checkFocus( newFocus ) );
@@ -130,9 +129,20 @@ public class TimeSpanField extends ButtonField
 
     if ( m_valid )
     {
-      m_unit = unit == null ? m_unit : unit;
+      Unit selectedUnit = unit == null ? m_unit : unit;
       number = number.replaceFirst( "^0+(?=[0-9])", "" );
-      m_span = number.isEmpty() ? null : new TimeSpan( number + m_unit.abbreviation() );
+      try
+      {
+        m_span = number.isEmpty() ? null : new TimeSpan( number + selectedUnit.abbreviation() );
+      }
+      catch ( IllegalArgumentException exception )
+      {
+        // reject out-of-range text while keeping the last valid value for Escape
+        m_valid = false;
+        showStatus();
+        return;
+      }
+      m_unit = selectedUnit;
 
       // save the value before notifying owners; changing ButtonField's suffix does not rewrite text
       setPrefixSuffix( null, m_span == null ? "" : " " + m_unit.abbreviation() );
@@ -223,9 +233,25 @@ public class TimeSpanField extends ButtonField
       String compact = text.replaceAll( "\\s+", "" );
       if ( compact.length() == 1 && Unit.fromChar( compact.charAt( 0 ) ) != null )
       {
-        // a unit shortcut retains blank, and rounds an existing value using TimeSpan's rules
+        // a unit shortcut retains blank and changes the unit of a copy of the last valid span
         m_unit = Unit.fromChar( compact.charAt( 0 ) );
-        value = m_span == null ? null : new TimeSpan( m_span.getNumber(), m_unit );
+        TimeSpan changed = TimeSpan.copyOf( m_span );
+        if ( changed != null )
+        {
+          try
+          {
+            changed.setUnit( m_unit );
+          }
+          catch ( IllegalArgumentException exception )
+          {
+            // display the attempted unit so the field reports the overflow and can recover on Escape
+            String previous = m_span.toString();
+            setText( previous.substring( 0, previous.length() - 1 ) + m_unit.abbreviation() );
+            positionCaret( numberEnd() );
+            return;
+          }
+        }
+        value = changed;
       }
       else
       {
@@ -237,12 +263,14 @@ public class TimeSpanField extends ButtonField
     if ( value instanceof TimeSpan span )
     {
       m_unit = span.getUnit();
-      value = span.getNumber();
+      setText( span.toString() );
     }
-
-    // format assigned numbers; text input keeps unfinished decimals until focus leaves
-    m_format.setMaximumFractionDigits( m_unit == Unit.SECONDS ? 0 : 2 );
-    setText( value == null ? "" : m_format.format( value ) + " " + m_unit.abbreviation() );
+    else
+    {
+      // the inherited spin control supplies a numeric value with its own rounding behaviour
+      m_format.setMaximumFractionDigits( m_unit == Unit.SECONDS ? 0 : 2 );
+      setText( value == null ? "" : m_format.format( value ) + " " + m_unit.abbreviation() );
+    }
     positionCaret( numberEnd() );
   }
 
@@ -252,7 +280,7 @@ public class TimeSpanField extends ButtonField
   {
     // the first spin in either direction starts a blank value at one
     if ( m_valid && m_span == null )
-      setValue( new TimeSpan( 1, m_unit ) );
+      setValue( TimeSpan.ofQuantity( m_unit == Unit.SECONDS ? 1 : 100, m_unit ) );
     else
       super.changeValue( delta );
   }

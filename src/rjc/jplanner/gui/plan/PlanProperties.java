@@ -483,7 +483,7 @@ public class PlanProperties extends ScrollPane
       if ( !m_defaultEndRounding.isValueValid() )
         throw new IllegalArgumentException( "Invalid duration" );
       TimeSpan rounding = TimeSpan.parse( m_defaultEndRounding.getTimeSpan() );
-      if ( rounding != null && rounding.getNumber() <= 0 )
+      if ( rounding != null && rounding.getQuantity() == 0 )
         throw new IllegalArgumentException( "End rounding must be positive; use None for no rounding" );
 
       return null;

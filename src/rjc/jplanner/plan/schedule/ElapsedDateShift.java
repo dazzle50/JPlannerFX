@@ -39,15 +39,11 @@ final class ElapsedDateShift
   }
 
   /******************************************** shift ********************************************/
-  // reconstruct entered hundredths once; signed dependency quantities use the integer overload directly.
   static DateTime shift( DateTime from, TimeSpan duration )
   {
     // shift by elapsed weeks, months or years without consulting any working calendar
-    double number = Objects.requireNonNull( duration, "duration" ).getNumber();
-    if ( !Double.isFinite( number ) || number < 0.0 || number > Integer.MAX_VALUE / 100.0 )
-      throw new IllegalArgumentException( "Calendar duration must be finite, non-negative and within the input range" );
-
-    return shift( from, (int) Math.rint( number * 100.0 ), duration.getUnit() );
+    Objects.requireNonNull( duration, "duration" );
+    return shift( from, duration.getQuantity(), duration.getUnit() );
   }
 
   /******************************************** shift ********************************************/

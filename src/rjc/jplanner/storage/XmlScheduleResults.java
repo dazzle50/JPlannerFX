@@ -19,7 +19,9 @@
 package rjc.jplanner.storage;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.IdentityHashMap;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -29,9 +31,12 @@ import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.TimeSpan.Unit;
+import rjc.jplanner.plan.resources.Resource;
+import rjc.jplanner.plan.schedule.AllocationStore;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
+import rjc.jplanner.plan.tasks.TaskType;
 import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.table.data.types.DateTime;
 
@@ -41,9 +46,11 @@ import rjc.table.data.types.DateTime;
 
 final class XmlScheduleResults
 {
-  static final String         SECTION = "schedule-results"; // plan section for a retained attempt
-  private static final String VERSION = "1";                // bounded results with empty allocation storage
-  private static final String RESULT  = "task-result";      // ordinary or project result keyed by task id
+  static final String         SECTION          = "schedule-results"; // plan section for a retained attempt
+  private static final String EMPTY_VERSION    = "1";                // results with an empty allocation store
+  private static final String MEASURED_VERSION = "2";                // results including measured allocation intervals
+  private static final String RESULT           = "task-result";      // ordinary or project result keyed by task id
+  private static final String ALLOCATION       = "allocation";       // one measured task-resource interval
 
   /***************************************** constructor *****************************************/
   private XmlScheduleResults()
@@ -55,13 +62,16 @@ final class XmlScheduleResults
   static void write( Plan plan, XmlWriter xml ) throws IOException
   {
     // write cached results independently of the current task inputs
-    if ( plan.getAllocations().size() != 0 )
-      throw new IOException( "Saving scheduling results with allocations is not supported" );
+    AllocationStore allocations = plan.getAllocations();
     if ( plan.getScheduleOutcome() == ScheduleOutcome.NONE )
+    {
+      if ( allocations.size() != 0 )
+        throw new IOException( "Allocations require a retained scheduling result" );
       return;
+    }
 
     xml.startElement( SECTION );
-    xml.attribute( "version", VERSION );
+    xml.attribute( "version", allocations.size() == 0 ? EMPTY_VERSION : MEASURED_VERSION );
     xml.attribute( "outcome", plan.getScheduleOutcome().name() );
     boolean stale = plan.isScheduleOutOfDate();
     xml.attribute( "out-of-date", stale );
@@ -99,7 +109,50 @@ final class XmlScheduleResults
             String.join( " ", task.getWarnings().stream().sorted().map( TaskWarning::name ).toList() ) );
       xml.endElement();
     }
+    if ( allocations.size() != 0 )
+      writeAllocations( plan, xml, allocations );
     xml.endElement();
+  }
+
+  /**************************************** writeAllocations **************************************/
+  private static void writeAllocations( Plan plan, XmlWriter xml, AllocationStore allocations ) throws IOException
+  {
+    // map captured identities to the current file's task and resource ids, including after reordering
+    var taskIds = new IdentityHashMap<Task, Integer>();
+    for ( int id = 1; id < plan.getTasks().size(); id++ )
+      if ( !plan.getTask( id ).isBlank() )
+        taskIds.put( plan.getTask( id ), id );
+    var resourceIds = new IdentityHashMap<Resource, Integer>();
+    if ( plan.getResources().isEmpty() || plan.getResource( 0 ) == null )
+      throw new IOException( "Allocation results require the Unassigned resource" );
+    // legacy files may leave row zero blank; the reserved slot still identifies Unassigned
+    resourceIds.put( plan.getResource( 0 ), 0 );
+    for ( int id = 1; id < plan.getResources().size(); id++ )
+      if ( !plan.getResource( id ).isBlank() )
+        resourceIds.put( plan.getResource( id ), id );
+
+    for ( int row = 0; row < allocations.size(); row++ )
+    {
+      Integer task = taskIds.get( allocations.getTask( row ) );
+      Integer resource = resourceIds.get( allocations.getResource( row ) );
+      if ( task == null || resource == null )
+        throw new IOException( "Allocation must refer to a live task and resource" );
+      if ( ( resource == 0 ) != ( allocations.getResourceParticipantIndex( row ) == 0 ) )
+        throw new IOException( "Allocation resource changed between named and Unassigned" );
+      if ( resource == 0 && !plan.isScheduleOutOfDate()
+          && allocations.getTask( row ).getValue( Task.FIELD.Resources.ordinal() ) != null )
+        throw new IOException( "Unassigned capacity requires an unassigned task" );
+
+      xml.startElement( ALLOCATION );
+      xml.attribute( "task-id", task );
+      xml.attribute( "resource-id", resource );
+      xml.attribute( "start-millis", allocations.getStartMillis( row ) );
+      xml.attribute( "end-millis", allocations.getEndMillis( row ) );
+      xml.attribute( "quantity", allocations.getQuantity( row ) );
+      xml.attribute( "work-millis", allocations.getWorkMillis( row ) );
+      xml.attribute( "work-days", allocations.getWorkDays( row ) );
+      xml.endElement();
+    }
   }
 
   /*************************************** optionalAttribute *************************************/
@@ -116,7 +169,9 @@ final class XmlScheduleResults
     // restore one retained attempt after its task inputs and row identities have been loaded
     if ( plan.getTasks().isEmpty() )
       throw new IOException( "Schedule results must follow task data" );
-    if ( !VERSION.equals( attribute( xml, "version" ) ) )
+    String version = attribute( xml, "version" );
+    boolean measured = MEASURED_VERSION.equals( version );
+    if ( !measured && !EMPTY_VERSION.equals( version ) )
       throw new IOException( "Unsupported schedule results version" );
     var outcome = ScheduleOutcome.valueOf( attribute( xml, "outcome" ) );
     String freshness = attribute( xml, "out-of-date" );
@@ -128,9 +183,29 @@ final class XmlScheduleResults
     boolean[] seen = new boolean[plan.getTasks().size()];
     boolean complete = outcome == ScheduleOutcome.COMPLETE && !stale;
     boolean emptyProject = complete && plan.getTasks().getNotNullCount() == 0;
+    AllocationStore.Builder allocations = null;
     while ( xml.nextTag() == XMLStreamConstants.START_ELEMENT )
     {
-      if ( !RESULT.equals( xml.getLocalName() ) )
+      String element = xml.getLocalName();
+      if ( measured && ALLOCATION.equals( element ) )
+      {
+        if ( allocations == null )
+        {
+          if ( plan.getResources().isEmpty() )
+            throw new IOException( "Allocation results require the Unassigned resource" );
+          var resources = new ArrayList<Resource>();
+          resources.add( plan.getResource( 0 ) );
+          for ( int id = 1; id < plan.getResources().size(); id++ )
+            if ( !plan.getResource( id ).isBlank() )
+              resources.add( plan.getResource( id ) );
+          var tasks = plan.getTasks().stream().skip( 1 ).filter( task -> !task.isBlank() ).toList();
+          allocations = stale ? AllocationStore.Builder.forRetainedResults( tasks, resources )
+              : new AllocationStore.Builder( tasks, resources );
+        }
+        readAllocation( plan, xml, allocations );
+        continue;
+      }
+      if ( !RESULT.equals( element ) || allocations != null )
         throw new IOException( "Unexpected schedule result element " + xml.getLocalName() );
       int row = Integer.parseInt( attribute( xml, XmlLabels.XML_ID ) );
       if ( row < 0 || row >= seen.length || seen[row] || row != 0 && plan.getTask( row ).isBlank() )
@@ -146,9 +221,35 @@ final class XmlScheduleResults
         throw new IOException( "Missing schedule result for task " + row );
 
     // restore cached results without rerunning admission against possibly edited inputs
+    if ( allocations != null )
+      plan.setAllocations( allocations.build() );
     plan.setScheduleOutcome( outcome, reason );
     if ( stale )
       plan.markScheduleOutOfDate();
+  }
+
+  /**************************************** readAllocation ****************************************/
+  private static void readAllocation( Plan plan, XMLStreamReader xml, AllocationStore.Builder allocations )
+      throws IOException, XMLStreamException
+  {
+    // bind saved ids to the plan's live objects and retain exact interval endpoints and credits
+    int task = Integer.parseInt( attribute( xml, "task-id" ) );
+    int resource = Integer.parseInt( attribute( xml, "resource-id" ) );
+    if ( task <= 0 || task >= plan.getTasks().size() || plan.getTask( task ).isBlank() )
+      throw new IOException( "Invalid allocation task id " + task );
+    if ( resource < 0 || resource >= plan.getResources().size()
+        || resource != 0 && plan.getResource( resource ).isBlank() )
+      throw new IOException( "Invalid allocation resource id " + resource );
+
+    long start = Long.parseLong( attribute( xml, "start-millis" ) );
+    long end = Long.parseLong( attribute( xml, "end-millis" ) );
+    double quantity = Double.parseDouble( attribute( xml, "quantity" ) );
+    double workMillis = Double.parseDouble( attribute( xml, "work-millis" ) );
+    double workDays = Double.parseDouble( attribute( xml, "work-days" ) );
+    allocations.addInterval( plan.getTask( task ), plan.getResource( resource ), start, end, quantity, workMillis,
+        workDays );
+    if ( xml.nextTag() != XMLStreamConstants.END_ELEMENT )
+      throw new IOException( "Allocation must have no nested elements" );
   }
 
   /******************************************* readTask ******************************************/
@@ -220,7 +321,9 @@ final class XmlScheduleResults
         || timing.getStart().toSerialMilliseconds() > timing.getEnd().toSerialMilliseconds() )
       throw new IOException( "Incomplete dates for scheduled task " + row );
 
-    Unit unit = row == 0 ? Unit.DAYS : ( (TimeSpan) task.getValue( Task.FIELD.Duration.ordinal() ) ).getUnit();
+    // fixed periods and the project measure equivalent days independently of a stored duration target
+    Unit unit = row == 0 || task.getTaskType() == TaskType.FIXED_PERIOD ? Unit.DAYS
+        : ( (TimeSpan) task.getValue( Task.FIELD.Duration.ordinal() ) ).getUnit();
     // elapsed tasks can have complete dates while their calculated duration is unavailable in this format
     Unit expected = switch ( unit )
     {
