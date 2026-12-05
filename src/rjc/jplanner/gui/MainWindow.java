@@ -40,6 +40,7 @@ import javafx.scene.paint.Color;
 import javafx.scene.text.Text;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import rjc.jplanner.Main;
 import rjc.jplanner.storage.FileLoad;
 import rjc.jplanner.storage.FileSave;
 import rjc.jplanner.storage.FileSaveAs;
@@ -73,6 +74,8 @@ public class MainWindow extends Scene
     m_context = new PlanContext( this );
     m_menus = new MainMenus( m_context );
     m_statusBar = createStatusBar( m_context.getStatus() );
+    windowProperty().addListener( ( _, _, _ ) -> refreshTitle() );
+    m_context.getUndoStack().addListener( ( _, _ ) -> refreshTitle() );
 
     // arrange the grid
     m_grid.add( m_menus, 0, 0 );
@@ -155,6 +158,7 @@ public class MainWindow extends Scene
     m_grid.add( m_tabs, 0, 1 );
     GridPane.setHgrow( m_tabs, Priority.ALWAYS );
     GridPane.setVgrow( m_tabs, Priority.ALWAYS );
+    refreshTitle();
   }
 
   /**************************************** finishEditing ****************************************/
@@ -169,8 +173,33 @@ public class MainWindow extends Scene
   /************************************* refreshPlanDetails **************************************/
   public void refreshPlanDetails()
   {
+    // refresh schedule status even when the Plan tab is hidden
+    refreshTitle();
     if ( m_tabs != null )
       m_tabs.refreshPlanDetails();
+  }
+
+  /***************************************** refreshTitle *****************************************/
+  private void refreshTitle()
+  {
+    // show the plan name, saved state, and schedule status in the window title
+    if ( !( getWindow() instanceof Stage stage ) )
+      return;
+
+    // translate schedule state into text
+    var plan = m_context.getPlan();
+    String status = plan.isScheduleOutOfDate() ? "Schedule out of date" : switch ( plan.getScheduleOutcome() )
+    {
+      case NONE -> "Not scheduled";
+      case COMPLETE -> "Schedule complete";
+      case PARTIAL -> "Schedule partial";
+    };
+
+    // update the window title
+    String title = "(" + status + " ) – JPlannerFX  " + Main.VERSION;
+    if ( plan.getFilename() != null && !plan.getFilename().isEmpty() )
+      title = plan.getFilename() + ( m_context.isClean() ? "" : "*" ) + " " + title;
+    stage.setTitle( title );
   }
 
   /**************************************** confirmExit ******************************************/

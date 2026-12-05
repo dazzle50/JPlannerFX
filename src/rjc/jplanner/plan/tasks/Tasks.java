@@ -127,6 +127,19 @@ public class Tasks extends ArrayList<Task>
     get( 0 ).setDerivedTiming( timing );
   }
 
+  /*************************************** setScheduledTiming ************************************/
+  public void setScheduledTiming( int row, TaskHierarchy hierarchy, TaskTiming timing, boolean stale )
+  {
+    // install timing according to the row's role in the supplied outline snapshot
+    Task task = get( row );
+    if ( row == 0 || hierarchy.hasChildren( row ) )
+      task.setDerivedTiming( timing );
+    else if ( stale )
+      task.restoreStaleTiming( timing );
+    else
+      task.setTiming( timing );
+  }
+
   /*************************************** proposedIndents ***************************************/
   public int[] proposedIndents( int[] dataRows, int direction )
   {
@@ -255,14 +268,15 @@ public class Tasks extends ArrayList<Task>
   }
 
   /**************************************** validateTitle ****************************************/
-  private void validateTitle( int dataRow, TitleState state )
+  private TaskHierarchy validateTitle( int dataRow, TitleState state )
   {
+    // resolve the roles that would result from restoring the supplied title and indentation
     if ( dataRow <= 0 || dataRow >= size() || state == null || state.indent() < 0 )
       throw new IllegalArgumentException( "Invalid task title state at row " + dataRow );
     int[] indents = new int[size()];
     for ( int row = 0; row < size(); row++ )
       indents[row] = row == dataRow ? state.indent() : get( row ).getIndent();
-    new TaskHierarchy( this, indents, dataRow, state.title() == null );
+    return new TaskHierarchy( this, indents, dataRow, state.title() == null );
   }
 
   /****************************************** setTitle *******************************************/
@@ -271,14 +285,26 @@ public class Tasks extends ArrayList<Task>
     // apply a task title and outline level and discard results when participation changes
 
     // exact restoration permits undoing creation; user clearing restrictions belong to the proposal
-    validateTitle( dataRow, state );
+    var proposed = validateTitle( dataRow, state );
     Task task = get( dataRow );
     boolean participationChanged = task.isBlank() != ( state.title() == null ) || task.getIndent() != state.indent();
+    Plan plan = m_weakPlan.get();
+    if ( participationChanged )
+    {
+      // discard the retained result under the old outline before changing date ownership
+      var current = buildHierarchy();
+      boolean retained = plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE;
+      if ( retained )
+        plan.resetCalculatedResults();
+
+      // role changes also clear legacy dates when there is no retained attempt
+      for ( int row = 1; row < size(); row++ )
+        if ( current.hasChildren( row ) != proposed.hasChildren( row ) && ( !retained || proposed.hasChildren( row ) ) )
+          get( row ).resetCalculatedResults( true );
+    }
+
     task.setValue( Task.FIELD.Title.ordinal(), state.title(), true );
     task.setIndent( state.indent() );
-    Plan plan = m_weakPlan.get();
-    if ( participationChanged && plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
-      plan.resetCalculatedResults();
   }
 
   /************************************** proposedDeleteRows *************************************/

@@ -195,13 +195,32 @@ public interface WorkingCalendar
   default DateTime advanceEquivalentDays( DateTime from, int quantity100ths, DateTime limit,
       DoubleConsumer fractionalCompletion )
   {
-    // consume the day target using calendar weights and available working time
-    validateSearch( from, limit, Direction.FORWARD );
+    // advance a duration target and optionally return its fractional work credit
+    return searchEquivalentDays( from, quantity100ths, Direction.FORWARD, limit, fractionalCompletion );
+  }
+
+  /************************************ shiftEquivalentDays **************************************/
+  // shift a signed offset within the exact search limit, then round the boundary toward later time.
+  default DateTime shiftEquivalentDays( DateTime from, int quantity100ths, DateTime limit )
+  {
+    // use the forward calculation for lags and promote before taking the magnitude of a lead
+    if ( quantity100ths >= 0 )
+      return advanceEquivalentDays( from, quantity100ths, limit );
+    return searchEquivalentDays( from, -(long) quantity100ths, Direction.BACKWARD, limit, null );
+  }
+
+  /************************************ searchEquivalentDays *************************************/
+  private DateTime searchEquivalentDays( DateTime from, long quantity100ths, Direction direction, DateTime limit,
+      DoubleConsumer fractionalCompletion )
+  {
+    // consume the offset using calendar weights and available working time in either direction
+    validateSearch( from, limit, direction );
     if ( quantity100ths < 0 )
       throw new IllegalArgumentException( "Equivalent-day quantity must not be negative" );
     if ( quantity100ths == 0 )
       return from;
 
+    boolean forward = direction == Direction.FORWARD;
     long last = limit.toSerialMilliseconds();
     Date date = from.getDate();
     Time time = from.getTime();
@@ -210,9 +229,10 @@ public interface WorkingCalendar
     while ( true )
     {
       long midnight = (long) date.getEpochDay() * Time.MILLIS_PER_DAY;
-      int boundary = (int) Math.min( Time.MILLIS_PER_DAY, last - midnight );
+      int boundary = (int) ( forward ? Math.min( Time.MILLIS_PER_DAY, last - midnight )
+          : Math.max( 0, last - midnight ) );
       DayType day = getDayType( date );
-      int available = day.workingMillisBetween( time, Time.ofMilliseconds( boundary ) );
+      int available = Math.abs( day.workingMillisBetween( time, Time.ofMilliseconds( boundary ) ) );
       int weight100ths = day.getEquivalentDayHundredths();
       if ( available > 0 && weight100ths > 0 )
       {
@@ -221,10 +241,10 @@ public interface WorkingCalendar
           // only the first contributing date can be partial before another date is visited.
           // retain its working-day denominator so intervening whole dates subtract exact integer amounts.
           scaleMillis = day.getWorkingMillis();
-          remaining = (long) quantity100ths * scaleMillis;
+          remaining = quantity100ths * scaleMillis;
           long capacity = (long) weight100ths * available;
           if ( remaining <= capacity )
-            return equivalentDayFinish( date, time, day, remaining, weight100ths, fractionalCompletion );
+            return equivalentDayBoundary( date, time, day, remaining, weight100ths, direction, fractionalCompletion );
           remaining -= capacity;
         }
         else
@@ -236,33 +256,37 @@ public interface WorkingCalendar
             long required = remaining * day.getWorkingMillis();
             if ( required > capacity * available )
               return null;
-            return equivalentDayFinish( date, time, day, required, capacity, fractionalCompletion );
+            return equivalentDayBoundary( date, time, day, required, capacity, direction, fractionalCompletion );
           }
           remaining -= capacity;
         }
       }
 
-      // check the fence before stepping, including stored 24:00 and the maximum representable date.
-      if ( midnight + boundary == last || date.equals( Date.MAX_VALUE ) )
+      // check the fence before stepping, including stored 24:00 and the representable date extremes
+      if ( midnight + boundary == last || date.equals( forward ? Date.MAX_VALUE : Date.MIN_VALUE ) )
         return null;
-      date = date.plusDays( 1 );
-      time = Time.MIN_VALUE;
+      date = date.plusDays( forward ? 1 : -1 );
+      time = forward ? Time.MIN_VALUE : Time.MAX_VALUE;
     }
   }
 
-  /************************************** equivalentDayFinish *************************************/
-  private static DateTime equivalentDayFinish( Date date, Time time, DayType day, long numerator, long denominator,
-      DoubleConsumer fractionalCompletion )
+  /************************************ equivalentDayBoundary ************************************/
+  private static DateTime equivalentDayBoundary( Date date, Time time, DayType day, long numerator, long denominator,
+      Direction direction, DoubleConsumer fractionalCompletion )
   {
-    // keep exact arithmetic for the finish and share any fractional millisecond with work measurement
+    // find the last millisecond touched in the direction of travel
     int millis = (int) Math.ceilDiv( numerator, denominator );
+    DateTime boundary = DateTime.of( date, day.advanceWorkingMillis( time, millis, direction ) );
+    long fraction = numerator % denominator;
+    if ( fraction == 0 )
+      return boundary;
+
+    // round a lead toward later time within the reached work period, even across a break
+    if ( direction == Direction.BACKWARD )
+      return boundary.plusMilliseconds( 1 );
     if ( fractionalCompletion != null )
-    {
-      long fraction = numerator % denominator;
-      if ( fraction != 0 )
-        fractionalCompletion.accept( (double) fraction / denominator );
-    }
-    return DateTime.of( date, day.advanceWorkingMillis( time, millis, Direction.FORWARD ) );
+      fractionalCompletion.accept( (double) fraction / denominator );
+    return boundary;
   }
 
   /*************************************** validateSearch ****************************************/

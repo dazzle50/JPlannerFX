@@ -64,7 +64,6 @@ public class Main extends Application
   {
     // prepare application display
     m_icon = new Image( Main.class.getResourceAsStream( "JPlannerFX-icon64.png" ) );
-    primaryStage.setTitle( "JPlannerFX  " + VERSION );
     primaryStage.getIcons().add( m_icon );
     var gui = new MainWindow();
     primaryStage.setScene( gui );

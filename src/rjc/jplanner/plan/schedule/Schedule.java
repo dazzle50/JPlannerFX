@@ -24,7 +24,6 @@ import java.util.Set;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
-import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
@@ -64,8 +63,7 @@ public final class Schedule
     Utils.trace( "SCHEDULE PREFLIGHT begin" );
     try
     {
-      var calculation = new TaskDateCalculation( plan, false, true );
-      validateProject( plan.getTask( 0 ) );
+      var calculation = TaskDateCalculation.forPlan( plan, false );
       Utils.trace( "SCHEDULE PREFLIGHT complete", "tasks=", calculation.getTaskCount(), "applied=false" );
     }
     catch ( RuntimeException failure )
@@ -79,7 +77,7 @@ public final class Schedule
   public static void apply( Plan plan )
   {
     // apply the automatic run with bounded calendar and allocation work across the stored date range
-    apply( plan, DateTime.MAX_VALUE, new TaskDateCalculation( plan, true, true ) );
+    apply( plan, DateTime.MAX_VALUE, TaskDateCalculation.forPlan( plan, true ) );
   }
 
   /****************************************** schedule *******************************************/
@@ -87,7 +85,7 @@ public final class Schedule
   public static void schedule( Plan plan, DateTime limit )
   {
     // apply an attempt within the caller's inclusive horizon after workload admission
-    apply( plan, limit, new TaskDateCalculation( plan, false, true ) );
+    apply( plan, limit, TaskDateCalculation.forPlan( plan, false ) );
   }
 
   /******************************************** apply ********************************************/
@@ -97,36 +95,31 @@ public final class Schedule
     Utils.trace( "SCHEDULE begin", "limit=", limit );
 
     // reject unsupported inputs or workload before discarding the previous result
-    Task project = plan.getTask( 0 );
-    TimeSpan rounding = validateProject( project );
-    var deadline = (DateTime) project.getValue( Task.FIELD.Deadline.ordinal() );
     var admission = calculation.admitResultsWithProject( limit );
 
     try
     {
       plan.resetCalculatedResults();
-      var staged = admission.calculate();
-      TaskResult projectResult = calculation.calculateProjectResult( limit, rounding, deadline );
+      var staged = calculation.stagePlanResults( admission );
 
       // report a plan-wide stop ahead of local failures, which remain visible on the affected tasks
       String reason = calculation.getCalculationLimitReason();
       if ( reason == null && staged.firstFailure() != null )
         reason = staged.firstFailure().getMessage();
-      if ( reason == null && calculation.getTaskCount() > 0 && projectResult.timing().getRoundedEnd() == null )
-        reason = projectResult.timing().getEndStatus();
 
-      // staged ordinary results are bound to the task identities captured during preflight
-      for ( var entry : staged.results().entrySet() )
+      // publish derived summary timing independently of the stored ordinary task type
+      var tasks = plan.getTasks();
+      var hierarchy = calculation.getHierarchy();
+      for ( int row = 0; row < tasks.size(); row++ )
       {
-        Task task = entry.getKey();
-        TaskResult result = entry.getValue();
-        task.setTiming( result.timing() );
+        Task task = tasks.get( row );
+        if ( row != 0 && task.isBlank() )
+          continue;
+        TaskResult result = staged.results().get( task );
+        tasks.setScheduledTiming( row, hierarchy, result.timing(), false );
         task.setCalculatedValues( result.values() );
         task.setWarnings( result.warnings() );
       }
-      plan.getTasks().setProjectTiming( projectResult.timing() );
-      project.setCalculatedValues( projectResult.values() );
-      project.setWarnings( projectResult.warnings() );
 
       // advertise the result only after all calculated fields and measured allocations are in place
       plan.setAllocations( staged.allocations() );
@@ -138,21 +131,6 @@ public final class Schedule
       abort( plan, failure );
       throw failure;
     }
-  }
-
-  /**************************************** validateProject ***************************************/
-  private static TimeSpan validateProject( Task project )
-  {
-    // apply the same project-row restrictions in preflight and before starting a run
-    if ( project.getValue( Task.FIELD.Resources.ordinal() ) != null )
-      throw new IllegalArgumentException( "Project resource assignments are not supported in scheduling" );
-    var predecessors = project.getPredecessors();
-    if ( predecessors != null && predecessors.size() > 0 )
-      throw new IllegalArgumentException( "Project predecessors are not supported in scheduling" );
-    TimeSpan rounding = TimeSpan.parse( project.getValue( Task.FIELD.Rounding.ordinal() ) );
-    if ( rounding != null && rounding.getQuantity() == 0 )
-      throw new IllegalArgumentException( "Project end rounding must be positive or absent" );
-    return rounding;
   }
 
   /******************************************** abort ********************************************/
@@ -267,6 +245,14 @@ public final class Schedule
       Utils.trace( "SCHEDULE RESULTS failed", failure.getClass().getSimpleName(), failure.getMessage() );
       throw failure;
     }
+  }
+
+  /**************************************** stagePlanResults **************************************/
+  static TaskDateCalculation.StagedResults<TaskResult> stagePlanResults( Plan plan, DateTime limit )
+  {
+    // stage leaf and summary results, including partial results, without changing the plan
+    var calculation = TaskDateCalculation.forPlan( plan, false );
+    return calculation.stagePlanResults( calculation.admitResultsWithProject( limit ) );
   }
 
 }

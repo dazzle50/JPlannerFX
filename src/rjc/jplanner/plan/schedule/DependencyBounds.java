@@ -80,13 +80,24 @@ final class DependencyBounds
         yield projectCalendar.advanceWorkingMillis( from, amount, direction, limit );
       }
       case WEEKS, MONTHS, YEARS -> {
-        DateTime bound = ElapsedDateShift.shift( from, lag100ths, unit );
+        DateTime bound;
+        try
+        {
+          bound = ElapsedDateShift.shift( from, lag100ths, unit );
+        }
+        catch ( ArithmeticException failure )
+        {
+          // a backward shift below the stored range is also below any representable floor
+          if ( !forward )
+            yield null;
+          throw failure;
+        }
         // compare timeline positions so equivalent 24:00/00:00 limits are inclusive.
         boolean beyondLimit = forward ? bound.toSerialMilliseconds() > limitMillis
             : bound.toSerialMilliseconds() < limitMillis;
         yield beyondLimit ? null : bound;
       }
-      case DAYS -> throw new IllegalArgumentException( "Nonzero equivalent-day dependency lag is not implemented" );
+      case DAYS -> projectCalendar.shiftEquivalentDays( from, lag100ths, limit );
     };
   }
 }

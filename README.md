@@ -25,9 +25,13 @@ Define day types with one or more working periods and a weight in equivalent wor
 1. Start a new plan with **File → New**. In **Plan**, check the **Default start** and **Default calendar**.
 2. In **Tasks & Gantt**, enter a task on row 1 called **Draft plan** with duration `4 H`. On row 2, enter **Review plan** with duration `2 H` and predecessor `1`. Keep both tasks at outline level zero, select **ASAP - duration**, and leave **Resources** blank.
 3. Choose **Edit → Schedule** or press **F9**. The second task starts at or after the first task's scheduled finish. Right-click the Gantt chart and choose **Fit all** to see both tasks.
-4. To review the result, check **Schedule** on the **Plan** tab. Editing a duration leaves the existing dates visible and marks the result **Out of date** until you schedule again.
+4. Check the main window title for schedule status. On the **Plan** tab, hover over **Schedule** for all five values and the full reason for a partial result. **Default start** and **Default calendar** also have hover help. Editing a duration leaves the existing dates visible and marks the result **Out of date** until you schedule again.
 
-The scheduler supports flat duration and fixed-work tasks, plus unassigned **Fixed period** tasks, with finish-to-start and start-to-start dependencies. Duration and fixed-work tasks can use distinct named resources. The supported lags are zero, positive working seconds/minutes/hours and positive elapsed weeks/months/years.
+The scheduler supports duration, fixed-work and **Fixed period** tasks with finish-to-start and start-to-start dependencies. All three can use distinct named resources. Links accept signed offsets in working seconds/minutes/hours, project equivalent days and elapsed weeks/months/years. When a lead depends on resource allocation, F9 uses a bounded search. A partial schedule retains verified dates and allocations and shows why affected tasks could not start or finish. In outlined plans, leaf tasks carry dependencies and assignments, and summary rows roll up dates and work from their children.
+
+For **Fixed period** tasks, enter Start and End and optionally assign resources. F9 measures work within the entered interval. End rounding can extend the Gantt bar and keep allocated capacity occupied after work stops. Editing or undoing an assignment marks the retained result **Out of date** and keeps the previous Work in the task table until you schedule again.
+
+Press **F9** to schedule the whole outline, including collapsed groups. Each summary uses its own finish rounding and deadline. Reparenting a task while all row roles stay the same keeps the previous schedule visible as **Out of date** until you run F9 again. Changing a row between a summary and a leaf discards the previous schedule.
 
 For **ASAP - work** and **Start on - work**, enter a target in resource-seconds, resource-minutes or resource-hours. F9 calculates dates from the resources' available capacity and shows Duration in project-calendar equivalent days. Saved plans retain the target, measured work and allocations.
 

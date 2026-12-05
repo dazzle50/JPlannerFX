@@ -23,6 +23,7 @@ import javafx.collections.ListChangeListener;
 import javafx.collections.WeakListChangeListener;
 import javafx.geometry.HPos;
 import javafx.geometry.Insets;
+import javafx.scene.control.Control;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollBar;
 import javafx.scene.control.ScrollPane;
@@ -34,7 +35,6 @@ import javafx.scene.layout.Background;
 import javafx.scene.layout.BackgroundFill;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Priority;
-import javafx.scene.layout.Region;
 import javafx.stage.PopupWindow;
 import javafx.stage.Window;
 import javafx.util.Duration;
@@ -72,9 +72,10 @@ public class PlanProperties extends ScrollPane
   private final DateTimeField        m_defaultStart        = new DateTimeField();
   private final ExpandingField       m_actualStart         = new ExpandingField();
   private final ExpandingField       m_end                 = new ExpandingField();
-  private final ExpandingField       m_schedule            = new ExpandingField();                                      // retained schedule outcome
+  private final ExpandingField       m_schedule            = new ExpandingField();
+  private final Tooltip              m_scheduleHelp        = propertyHelp( "" );
   private final ChooseCalendar       m_defaultCalendar;
-  private final TimeSpanField        m_defaultEndRounding  = new TimeSpanField();                                       // rounding copied into new tasks
+  private final TimeSpanField        m_defaultEndRounding  = new TimeSpanField();
   private final ExpandingField       m_dateTimeFormat      = new ExpandingField();
   private final ExpandingField       m_dateFormat          = new ExpandingField();
   private final ExpandingField       m_fileName            = new ExpandingField();
@@ -87,6 +88,13 @@ public class PlanProperties extends ScrollPane
 
   private static final String        TOOLTIP_STYLE         = "-fx-text-fill: black;"
       + "-fx-background-color: lightyellow;" + "-fx-padding: 0.2em 1em 0.2em 0.5em;" + "-fx-background-radius: 3px;";
+
+  private static final String        SCHEDULE_HELP         = """
+      ▶ Not scheduled – No schedule result is available.
+      ▶ Complete – The last run completed using the current scheduling inputs.
+      ▶ Partial – The last run kept the results it could validate. The reason shown above explains what prevented completion.
+      ▶ Out of date Complete – The last run completed, then a scheduling input changed. The previous results are still displayed.
+      ▶ Out of date Partial – The last run was partial, then a scheduling input changed. The previous results and reason are still displayed.""";
 
   private static final String        DATE_FORMAT_HELP      = """
       Symbol\tMeaning\t\t\t\t\tPresentation\tExamples
@@ -273,11 +281,12 @@ public class PlanProperties extends ScrollPane
     // add field rows
     int row = 0;
     addRow( m_grid, row++, "Title", m_title, false );
-    addRow( m_grid, row++, "Default start", m_defaultStart, false );
+    addRow( m_grid, row++, "Default start", m_defaultStart, false, propertyHelp( "Default start for ASAP tasks." ) );
     addRow( m_grid, row++, "Actual start", m_actualStart, true );
     addRow( m_grid, row++, "End", m_end, true );
-    addRow( m_grid, row++, "Schedule", m_schedule, true );
-    addRow( m_grid, row++, "Default calendar", m_defaultCalendar, false );
+    addRow( m_grid, row++, "Schedule", m_schedule, true, m_scheduleHelp );
+    addRow( m_grid, row++, "Default calendar", m_defaultCalendar, false,
+        propertyHelp( "Default calendar for new resources, and for Tasks without assigned resources." ) );
     addRow( m_grid, row++, "Default rounding", m_defaultEndRounding, false );
     addRow( m_grid, row++, "Date-time format", m_dateTimeFormat, false );
     addRow( m_grid, row++, "Date format", m_dateFormat, false );
@@ -297,13 +306,28 @@ public class PlanProperties extends ScrollPane
   }
 
   /******************************************** addRow *******************************************/
-  private void addRow( GridPane grid, int row, String text, Region control, boolean readonly )
+  private void addRow( GridPane grid, int row, String text, Control control, boolean readonly )
+  {
+    // add a property row without additional help
+    addRow( grid, row, text, control, readonly, null );
+  }
+
+  /******************************************** addRow *******************************************/
+  private void addRow( GridPane grid, int row, String text, Control control, boolean readonly, Tooltip help )
   {
     // add row to grid
     Label label = new Label( text );
+    label.setLabelFor( control );
     grid.addRow( row, label, control );
     GridPane.setHalignment( label, HPos.RIGHT );
     GridPane.setHgrow( control, Priority.ALWAYS );
+
+    if ( help != null )
+    {
+      // offer the same help over the property label and control
+      label.setTooltip( help );
+      control.setTooltip( help );
+    }
 
     // if want control to be read-only, set un-editable and background
     if ( readonly && control instanceof TextField field )
@@ -325,6 +349,18 @@ public class PlanProperties extends ScrollPane
     // attach the control to application status if has observable status
     if ( control instanceof IObservableStatus field )
       field.setStatus( m_status );
+  }
+
+  /***************************************** propertyHelp *****************************************/
+  private static Tooltip propertyHelp( String text )
+  {
+    // wrap lengthy help and keep it visible while the user reads it
+    var help = new Tooltip( text );
+    help.setStyle( TOOLTIP_STYLE );
+    help.setWrapText( true );
+    help.setMaxWidth( 480 );
+    help.setShowDuration( Duration.INDEFINITE );
+    return help;
   }
 
   /*************************************** addFormatHelp ****************************************/
@@ -389,8 +425,7 @@ public class PlanProperties extends ScrollPane
     // add tooltip, text and focus change listeners for default end rounding field
     m_defaultEndRounding.setPromptText( "None" );
     m_defaultEndRounding
-        .setTooltip( new Tooltip( "End rounding copied into new tasks. Existing tasks keep their setting.\r"
-            + "Enter a time-span such as 15M or 1H; clear the field or enter None for no rounding." ) );
+        .setTooltip( new Tooltip( "Default end rounding for new tasks.\rExisting tasks keep their setting." ) );
     m_defaultEndRounding.getTooltip().setStyle( TOOLTIP_STYLE );
     m_defaultEndRounding.textProperty()
         .addListener( ( property, oldText, newText ) -> showEndRoundingStatus( checkEndRounding() ) );
@@ -541,7 +576,10 @@ public class PlanProperties extends ScrollPane
       case COMPLETE -> "Complete";
       case PARTIAL -> "Partial: " + m_plan.getScheduleReason();
     };
-    m_schedule.setText( m_plan.isScheduleOutOfDate() ? "Out of date · " + schedule : schedule );
+    String currentSchedule = m_plan.isScheduleOutOfDate() ? "Out of date · " + schedule : schedule;
+    m_schedule.setText( currentSchedule );
+    // use the original result so a single-line field cannot strip line breaks from the hover text
+    m_scheduleHelp.setText( "Currently: " + currentSchedule + "\n\n" + SCHEDULE_HELP );
 
     // update the gui "number of" pane
     m_numberOf.redraw();
