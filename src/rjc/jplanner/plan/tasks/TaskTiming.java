@@ -28,13 +28,13 @@ import rjc.table.data.types.DateTime;
 
 public final class TaskTiming
 {
-  private static final String NOT_YET_SCHEDULED = "Not yet scheduled"; // initial explanation for unavailable dates
+  public static final String NOT_YET_SCHEDULED = "Not yet scheduled"; // initial explanation for unavailable dates
 
-  private final DateTime      m_start;                                 // entered or calculated start, null if unavailable
-  private final DateTime      m_end;                                   // entered or calculated normal end, null if unavailable
-  private final String        m_startStatus;                           // explanation for an unavailable start or a date conflict
-  private final String        m_endStatus;                             // explanation for an unavailable end or a date conflict
-  private final DateTime      m_roundedEnd;                            // scheduled end after rounding, null until calculated
+  private final DateTime     m_start;                                 // entered or calculated start, null if unavailable
+  private final DateTime     m_end;                                   // entered or calculated normal end, null if unavailable
+  private final String       m_startStatus;                           // explanation for an unavailable start or a date conflict
+  private final String       m_endStatus;                             // explanation for an unavailable end or a date conflict
+  private final DateTime     m_roundedEnd;                            // scheduled end after rounding, null until calculated
 
   /***************************************** constructor *****************************************/
   public TaskTiming()

@@ -60,6 +60,8 @@ public class PlanContext
     {
       if ( m_plan != null && m_plan.getScheduleRevision() != m_shownScheduleRevision )
         refreshScheduleResults();
+      else if ( m_plan != null )
+        gui.refreshReportInputs();
     } );
     m_gui = gui;
 

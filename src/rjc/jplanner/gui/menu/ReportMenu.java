@@ -20,6 +20,8 @@ package rjc.jplanner.gui.menu;
 
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.SeparatorMenuItem;
+import rjc.jplanner.gui.PlanContext;
 
 /*************************************************************************************************/
 /*************************** Report menu for main application menu bar ***************************/
@@ -29,14 +31,21 @@ public class ReportMenu extends Menu
 {
 
   /***************************************** constructor *****************************************/
-  public ReportMenu()
+  public ReportMenu( PlanContext context )
   {
     // construct report menu for main window menu bar
     setText( "Report" );
 
-    // TODO
-    getItems().add( new MenuItem( "TBD" ) );
-    getItems().get( 0 ).setDisable( true );
+    var exceptions = new MenuItem( "Schedule Exceptions" );
+    exceptions.setOnAction( event -> context.getGui().showScheduleExceptions() );
+
+    var allocations = new MenuItem( "Resource Task Allocations" );
+    allocations.setOnAction( event -> context.getGui().showAllocationReport() );
+
+    var availability = new MenuItem( "Resource Availability" );
+    availability.setOnAction( event -> context.getGui().showResourceAvailability() );
+
+    getItems().addAll( exceptions, new SeparatorMenuItem(), allocations, availability );
   }
 
 }

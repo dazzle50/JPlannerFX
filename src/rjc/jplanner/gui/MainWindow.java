@@ -19,9 +19,12 @@
 package rjc.jplanner.gui;
 
 import java.io.File;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import javafx.beans.binding.Bindings;
+import javafx.scene.Group;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Alert.AlertType;
@@ -40,7 +43,11 @@ import javafx.scene.paint.Color;
 import javafx.scene.text.Text;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.stage.WindowEvent;
 import rjc.jplanner.Main;
+import rjc.jplanner.gui.reports.AllocationReportWindow;
+import rjc.jplanner.gui.reports.ResourceAvailabilityWindow;
+import rjc.jplanner.gui.reports.ScheduleExceptionsWindow;
 import rjc.jplanner.storage.FileLoad;
 import rjc.jplanner.storage.FileSave;
 import rjc.jplanner.storage.FileSaveAs;
@@ -54,14 +61,15 @@ import rjc.table.view.editor.AbstractCellEditor;
 
 public class MainWindow extends Scene
 {
-  private GridPane    m_grid;                     // root grid layout container
-  private PlanContext m_context;                  // plan context shared across main window components
-  private MenuBar     m_menus;                    // menus at top of scene
-  private MainTabs    m_tabs;                     // tabs containing application functionality
-  private HBox        m_statusBar;                // status bar at bottom of scene
-  private TextField   m_jobField;                 // job status field in status bar
+  private GridPane                   m_grid;                            // root grid layout container
+  private PlanContext                m_context;                         // plan context shared across main window components
+  private MenuBar                    m_menus;                           // menus at top of scene
+  private MainTabs                   m_tabs;                            // tabs containing application functionality
+  private HBox                       m_statusBar;                       // status bar at bottom of scene
+  private TextField                  m_jobField;                        // job status field in status bar
 
-  private boolean     m_confirmingUnsavedChanges; // whether an unsaved-changes confirmation is active
+  private final Map<Stage, Runnable> m_reports = new LinkedHashMap<>(); // open reports and their refresh actions
+  private boolean                    m_confirmingUnsavedChanges;        // whether an unsaved-changes confirmation is active
 
   /**************************************** constructor ******************************************/
   public MainWindow()
@@ -177,6 +185,58 @@ public class MainWindow extends Scene
     refreshTitle();
     if ( m_tabs != null )
       m_tabs.refreshPlanDetails();
+    m_reports.values().forEach( Runnable::run );
+  }
+
+  /************************************** refreshReportInputs *************************************/
+  void refreshReportInputs()
+  {
+    // reflect current report fields and date formats after edits or undo, even when already stale
+    m_reports.forEach( ( report, refresh ) ->
+    {
+      if ( report instanceof ResourceAvailabilityWindow availability )
+        availability.refreshDisplay();
+      else
+        refresh.run();
+    } );
+  }
+
+  /************************************* showAllocationReport ************************************/
+  public void showAllocationReport()
+  {
+    // open a fresh report for the current plan with its own view and filter
+    var report = new AllocationReportWindow( m_context.getPlan() );
+    showReport( report, report::refresh );
+  }
+
+  /*********************************** showScheduleExceptions ************************************/
+  public void showScheduleExceptions()
+  {
+    // open a fresh schedule exceptions report for the current plan
+    var report = new ScheduleExceptionsWindow( m_context.getPlan() );
+    showReport( report, report::refresh );
+  }
+
+  /*********************************** showResourceAvailability ***********************************/
+  public void showResourceAvailability()
+  {
+    // open a fresh resource availability report for the current plan
+    var report = new ResourceAvailabilityWindow( m_context.getPlan() );
+    showReport( report, report::refresh );
+  }
+
+  /****************************************** showReport *****************************************/
+  private void showReport( Stage report, Runnable refresh )
+  {
+    // track the report while open and detach its contents once it closes
+    report.addEventHandler( WindowEvent.WINDOW_HIDDEN, event ->
+    {
+      m_reports.remove( report );
+      report.getScene().setRoot( new Group() );
+    } );
+
+    m_reports.put( report, refresh );
+    report.show();
   }
 
   /***************************************** refreshTitle *****************************************/
@@ -267,6 +327,9 @@ public class MainWindow extends Scene
   /************************************** closePlanWindows ***************************************/
   public void closePlanWindows()
   {
+    // close a snapshot because hiding each report removes it from the open list
+    List.copyOf( m_reports.keySet() ).forEach( Stage::close );
+
     // closing stages changes JavaFX's window list, so inspect a snapshot
     for ( Window window : List.copyOf( Window.getWindows() ) )
       if ( window instanceof Stage stage && stage.getScene() != null && stage.getScene().getRoot() instanceof MainTabs )

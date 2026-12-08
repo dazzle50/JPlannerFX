@@ -47,11 +47,12 @@ import rjc.table.data.types.DateTime;
 
 final class XmlScheduleResults
 {
-  static final String         SECTION          = "schedule-results"; // plan section for a retained attempt
-  private static final String EMPTY_VERSION    = "1";                // results with an empty allocation store
-  private static final String MEASURED_VERSION = "2";                // results including measured allocation intervals
-  private static final String RESULT           = "task-result";      // leaf or summary result keyed by task id
-  private static final String ALLOCATION       = "allocation";       // one measured task-resource interval
+  static final String         SECTION          = "schedule-results";     // plan section for a retained attempt
+  private static final String EMPTY_VERSION    = "1";                    // results with an empty allocation store
+  private static final String MEASURED_VERSION = "2";                    // results including measured allocation intervals
+  private static final String MEASURED_EMPTY   = "allocations-measured"; // distinguishes a measured empty store from older results
+  private static final String RESULT           = "task-result";          // leaf or summary result keyed by task id
+  private static final String ALLOCATION       = "allocation";           // one measured task-resource interval
 
   /***************************************** constructor *****************************************/
   private XmlScheduleResults()
@@ -77,6 +78,8 @@ final class XmlScheduleResults
     boolean stale = plan.isScheduleOutOfDate();
     xml.attribute( "out-of-date", stale );
     optionalAttribute( xml, "reason", plan.getScheduleReason() );
+    if ( allocations.size() == 0 && plan.hasAllocationResults() )
+      xml.attribute( MEASURED_EMPTY, true );
     boolean complete = plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE && !stale;
     boolean emptyProject = complete && plan.getTasks().getNotNullCount() == 0;
     for ( int row = 0; row < plan.getTasks().size(); row++ )
@@ -199,6 +202,9 @@ final class XmlScheduleResults
     boolean measured = MEASURED_VERSION.equals( version );
     if ( !measured && !EMPTY_VERSION.equals( version ) )
       throw new IOException( "Unsupported schedule results version" );
+    String measuredEmpty = attribute( xml, MEASURED_EMPTY );
+    if ( measuredEmpty != null && ( measured || !"true".equals( measuredEmpty ) ) )
+      throw new IOException( "Invalid empty allocation result marker" );
     var outcome = ScheduleOutcome.valueOf( attribute( xml, "outcome" ) );
     String freshness = attribute( xml, "out-of-date" );
     if ( !( "true".equals( freshness ) || "false".equals( freshness ) ) )
@@ -252,6 +258,8 @@ final class XmlScheduleResults
     // restore cached results without rerunning admission against possibly edited inputs
     if ( allocations != null )
       plan.setAllocations( allocations.build() );
+    else if ( measuredEmpty != null )
+      plan.setAllocations( AllocationStore.empty() );
     plan.setScheduleOutcome( outcome, reason );
     if ( stale )
       plan.markScheduleOutOfDate();

@@ -45,7 +45,7 @@ public class MainMenus extends MenuBar
     // construct main window menu bar
     m_menuFile = new FileMenu( context );
     m_menuEdit = new EditMenu( context );
-    m_menuReport = new ReportMenu();
+    m_menuReport = new ReportMenu( context );
     m_menuView = new ViewMenu( context );
     m_menuHelp = new HelpMenu();
     getMenus().addAll( m_menuFile, m_menuEdit, m_menuReport, m_menuView, m_menuHelp );

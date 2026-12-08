@@ -44,29 +44,30 @@ public class Plan
     NONE, COMPLETE, PARTIAL
   }
 
-  private String          m_title;             // plan title
-  private DateTime        m_start;             // plan default start date-time for scheduling
-  private Calendar        m_calendar;          // plan default calendar
-  private TimeSpan        m_endRounding;       // default end rounding copied into new tasks, null for none
-  private String          m_datetimeFormat;    // format to display date-times
-  private String          m_dateFormat;        // format to display dates
-  private String          m_filename;          // filename when saved or loaded
-  private String          m_fileLocation;      // file location
-  private String          m_savedBy;           // who saved last
-  private DateTime        m_savedWhen;         // when was last saved
-  private String          m_notes;             // plan notes
+  private String          m_title;                // plan title
+  private DateTime        m_start;                // plan default start date-time for scheduling
+  private Calendar        m_calendar;             // plan default calendar
+  private TimeSpan        m_endRounding;          // default end rounding copied into new tasks, null for none
+  private String          m_datetimeFormat;       // format to display date-times
+  private String          m_dateFormat;           // format to display dates
+  private String          m_filename;             // filename when saved or loaded
+  private String          m_fileLocation;         // file location
+  private String          m_savedBy;              // who saved last
+  private DateTime        m_savedWhen;            // when was last saved
+  private String          m_notes;                // plan notes
 
-  private Tasks           tasks;               // list of plan tasks
-  private Resources       resources;           // list of plan resources
-  private Calendars       calendars;           // list of plan calendars
-  private DayTypes        daytypes;            // list of plan day types
+  private Tasks           tasks;                  // list of plan tasks
+  private Resources       resources;              // list of plan resources
+  private Calendars       calendars;              // list of plan calendars
+  private DayTypes        daytypes;               // list of plan day types
 
-  private AllocationStore m_allocations;       // retained immutable calculated resource-task allocation intervals
+  private AllocationStore m_allocations;          // retained immutable calculated resource-task allocation intervals
+  private boolean         m_hasAllocationResults; // whether the retained attempt measured allocations, including an empty result
 
-  private ScheduleOutcome m_scheduleOutcome;   // outcome of the retained scheduling attempt
-  private String          m_scheduleReason;    // reason the retained attempt is partial
-  private boolean         m_scheduleOutOfDate; // whether retained results precede relevant input changes
-  private long            m_scheduleRevision;  // changes to retained results, independent of input history
+  private ScheduleOutcome m_scheduleOutcome;      // outcome of the retained scheduling attempt
+  private String          m_scheduleReason;       // reason the retained attempt is partial
+  private boolean         m_scheduleOutOfDate;    // whether retained results precede relevant input changes
+  private long            m_scheduleRevision;     // changes to retained results, independent of input history
 
   /**************************************** constructor ******************************************/
   public Plan()
@@ -170,6 +171,22 @@ public class Plan
   {
     // install together with other calculated state in the caller's complete scheduling update
     m_allocations = Objects.requireNonNull( allocations, "allocations" );
+    m_hasAllocationResults = true;
+  }
+
+  /************************************** hasAllocationResults ***********************************/
+  public boolean hasAllocationResults()
+  {
+    // distinguish a measured empty result from an older file with dates only
+    return m_hasAllocationResults;
+  }
+
+  /************************************* clearAllocationResults **********************************/
+  public void clearAllocationResults()
+  {
+    // discard both the intervals and their measurement status
+    m_allocations = AllocationStore.empty();
+    m_hasAllocationResults = false;
   }
 
   /************************************* getScheduleOutcome **************************************/
@@ -211,9 +228,9 @@ public class Plan
     }
 
     // release the active attempt without changing input ownership or retaining an earlier result
-    if ( m_scheduleOutcome != ScheduleOutcome.NONE || m_allocations.size() != 0 )
+    if ( m_scheduleOutcome != ScheduleOutcome.NONE || m_hasAllocationResults )
       m_scheduleRevision++;
-    m_allocations = AllocationStore.empty();
+    clearAllocationResults();
     m_scheduleOutcome = ScheduleOutcome.NONE;
     m_scheduleReason = null;
     m_scheduleOutOfDate = false;

@@ -148,7 +148,7 @@ public final class Schedule
       if ( cleanup != failure )
         failure.addSuppressed( cleanup );
       cleanupFailed = true;
-      plan.setAllocations( AllocationStore.empty() );
+      plan.clearAllocationResults();
       reason += "; cleanup failed and remaining results are untrusted";
     }
     plan.setScheduleOutcome( ScheduleOutcome.PARTIAL, reason );
