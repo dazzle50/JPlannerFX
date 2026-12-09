@@ -18,7 +18,9 @@
 
 package rjc.jplanner.plan.schedule;
 
+import java.math.BigInteger;
 import java.util.Objects;
+import java.util.function.IntConsumer;
 
 import rjc.jplanner.plan.TimeSpan;
 
@@ -181,6 +183,66 @@ final class IntervalProgress
       var fraction = new WorkFraction( m_remainingWork100, rate100 );
       m_remainingWork100 = 0;
       return fraction;
+    }
+  }
+
+  // proposed clock update kept private until every resource's interval has been admitted
+  record ExactWorkUpdate( ExactFraction remaining, ExactFraction finalFraction )
+  {
+  }
+
+  // tracks work from group grants that can require fractions finer than hundredths
+  static final class ExactWorkTarget
+  {
+    private ExactFraction m_remaining; // exact outstanding resource-milliseconds
+
+    /**************************************** constructor ****************************************/
+    ExactWorkTarget( long targetMillis )
+    {
+      // start from the entered whole resource-millisecond target
+      m_remaining = ExactFraction.of( targetMillis, 1 );
+    }
+
+    /************************************** findCompletion ****************************************/
+    WorkBoundary findCompletion( long elapsedMillis, ExactFraction rate, IntConsumer reserve )
+    {
+      // compare the exact completion before narrowing the represented offset to long
+      if ( m_remaining.isZero() )
+        return new WorkBoundary( 0, false );
+      if ( rate.isZero() )
+        return null;
+
+      m_remaining.reserveWork( rate, reserve );
+      var exact = m_remaining.divide( rate );
+      exact.reserveWork( ExactFraction.ONE, reserve );
+      BigInteger[] parts = exact.wholeAndRemainder();
+      boolean fractional = parts[1].signum() != 0;
+      BigInteger offset = fractional ? parts[0].add( BigInteger.ONE ) : parts[0];
+      return offset.compareTo( BigInteger.valueOf( elapsedMillis ) ) <= 0
+          ? new WorkBoundary( offset.longValueExact(), fractional )
+          : null;
+    }
+
+    /************************************* prepareInterval ****************************************/
+    ExactWorkUpdate prepareInterval( long elapsedMillis, ExactFraction rate, boolean clipped, IntConsumer reserve )
+    {
+      // prepare the new remainder and final productive fraction before mutating the clock
+      rate.reserveWork( ExactFraction.ONE, reserve );
+      ExactFraction full = rate.multiply( clipped ? elapsedMillis - 1 : elapsedMillis );
+      m_remaining.reserveWork( full, reserve );
+      ExactFraction remaining = m_remaining.subtract( full );
+      if ( !clipped )
+        return new ExactWorkUpdate( remaining, null );
+
+      remaining.reserveWork( rate, reserve );
+      return new ExactWorkUpdate( ExactFraction.ZERO, remaining.divide( rate ) );
+    }
+
+    /************************************** commitInterval ****************************************/
+    void commitInterval( ExactWorkUpdate update )
+    {
+      // apply a previously admitted interval without further arithmetic
+      m_remaining = update.remaining();
     }
   }
 

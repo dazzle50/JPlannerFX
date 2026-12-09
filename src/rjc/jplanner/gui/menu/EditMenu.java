@@ -142,6 +142,8 @@ public class EditMenu extends Menu
     {
       if ( plan.getScheduleRevision() != revision )
         m_context.refreshScheduleResults();
+      else
+        m_context.getGui().refreshSchedulePreflightFailure();
       m_context.getStatus().update( Level.ERROR, "Scheduling failed: " + failure.getMessage() );
       return;
     }

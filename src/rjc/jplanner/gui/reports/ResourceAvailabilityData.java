@@ -23,6 +23,8 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 
+import javafx.geometry.Insets;
+import rjc.jplanner.gui.CollapseBox;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.schedule.ResourceAvailability.Shift;
 import rjc.jplanner.plan.schedule.ResourceAvailability.Slot;
@@ -45,9 +47,10 @@ final class ResourceAvailabilityData extends TableData
   {
   }
 
-  private final Plan       m_plan;                            // plan used to label resources
-  private final CellVisual m_detailVisual = new CellVisual(); // light grey styling shared by expanded rows
-  private List<Row>        m_rows         = List.of();        // visible rows on the current page
+  private final Plan       m_plan;                              // plan used to label resources
+  private final CellVisual m_resourceVisual = new CellVisual(); // styling shared by all resource names
+  private final CellVisual m_detailVisual   = new CellVisual(); // light grey styling shared by expanded rows
+  private List<Row>        m_rows           = List.of();        // visible rows on the current page
 
   /***************************************** constructor *****************************************/
   ResourceAvailabilityData( Plan plan )
@@ -56,6 +59,11 @@ final class ResourceAvailabilityData extends TableData
     m_plan = plan;
     setColumnCount( HEADINGS.length );
     m_detailVisual.cellBackground = Colours.CELL_DISABLED_BACKGROUND;
+
+    // reserve the same space before the resource name on every summary row
+    var insets = m_resourceVisual.textInsets;
+    m_resourceVisual.textInsets = new Insets( insets.getTop(), insets.getRight(), insets.getBottom(),
+        insets.getLeft() + CollapseBox.CONTROL_WIDTH );
   }
 
   /****************************************** showPage *******************************************/
@@ -142,10 +150,12 @@ final class ResourceAvailabilityData extends TableData
   @Override
   public CellVisual getVisual( int dataColumn, int dataRow )
   {
-    // distinguish expanded details while retaining the normal summary and header backgrounds
+    // apply resource padding and distinguish expanded details from summary rows
     var row = row( dataRow );
     if ( dataColumn >= 0 && row != null && row.slot() == null )
       return m_detailVisual;
+    if ( dataColumn == 0 && row != null )
+      return m_resourceVisual;
     return super.getVisual( dataColumn, dataRow );
   }
 

@@ -77,7 +77,7 @@ public final class Schedule
   public static void apply( Plan plan )
   {
     // apply the automatic run with bounded calendar and allocation work across the stored date range
-    apply( plan, DateTime.MAX_VALUE, TaskDateCalculation.forPlan( plan, true ) );
+    apply( plan, DateTime.MAX_VALUE, true );
   }
 
   /****************************************** schedule *******************************************/
@@ -85,17 +85,32 @@ public final class Schedule
   public static void schedule( Plan plan, DateTime limit )
   {
     // apply an attempt within the caller's inclusive horizon after workload admission
-    apply( plan, limit, TaskDateCalculation.forPlan( plan, false ) );
+    apply( plan, limit, false );
   }
 
   /******************************************** apply ********************************************/
-  private static void apply( Plan plan, DateTime limit, TaskDateCalculation calculation )
+  private static void apply( Plan plan, DateTime limit, boolean countCalendarWork )
   {
     // admit the run, calculate new results and publish one coherent attempt
+    Objects.requireNonNull( plan, "plan" );
     Utils.trace( "SCHEDULE begin", "limit=", limit );
 
-    // reject unsupported inputs or workload before discarding the previous result
-    var admission = calculation.admitResultsWithProject( limit );
+    // record preflight rejection separately because the retained result still describes an earlier run
+    TaskDateCalculation calculation;
+    TaskDateCalculation.AdmittedCalculation<TaskResult> admission;
+    try
+    {
+      calculation = TaskDateCalculation.forPlan( plan, countCalendarWork );
+      admission = calculation.admitResultsWithProject( limit );
+    }
+    catch ( RuntimeException failure )
+    {
+      String reason = failure.getMessage();
+      if ( reason == null || reason.isBlank() )
+        reason = failure.getClass().getSimpleName();
+      plan.setSchedulePreflightFailure( reason );
+      throw failure;
+    }
 
     try
     {

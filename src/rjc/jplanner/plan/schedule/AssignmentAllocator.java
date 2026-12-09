@@ -84,9 +84,7 @@ final class AssignmentAllocator
       }
 
       // divide only when uncapped matches need a common share, correcting an upward-rounded quotient.
-      double share = remainingQuantity / remainingMatchCount;
-      if ( Math.fma( share, remainingMatchCount, -remainingQuantity ) > 0.0 )
-        share = Math.nextDown( share );
+      double share = divideDown( remainingQuantity, remainingMatchCount );
 
       // equal shares round down together; no resource gets a traversal-dependent rounding remainder.
       for ( int match = 0; match < allocations.length; match++ )
@@ -96,6 +94,14 @@ final class AssignmentAllocator
 
     // every capacity fits within the maximum, so the copied capacities are already the result.
     return allocations;
+  }
+
+  /**************************************** divideDown *******************************************/
+  static double divideDown( double quantity, int count )
+  {
+    // round down when equal shares would otherwise exceed the remaining quantity
+    double share = quantity / count;
+    return Math.fma( share, count, -quantity ) > 0.0 ? Math.nextDown( share ) : share;
   }
 
   /**************************************** allocateAll ******************************************/

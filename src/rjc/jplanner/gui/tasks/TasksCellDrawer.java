@@ -19,6 +19,7 @@
 package rjc.jplanner.gui.tasks;
 
 import javafx.geometry.Rectangle2D;
+import rjc.jplanner.gui.CollapseBox;
 import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.TimeSpan.Unit;
@@ -28,7 +29,6 @@ import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.plan.tasks.TaskType;
 import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.table.data.types.DateTime;
-import rjc.table.view.Colours;
 import rjc.table.view.cell.CellDrawer;
 
 /*************************************************************************************************/
@@ -37,8 +37,6 @@ import rjc.table.view.cell.CellDrawer;
 
 final class TasksCellDrawer extends CellDrawer
 {
-  private static final double COLLAPSE_BOX_SIZE = 11.0; // logical pixels across the summary box
-
   /****************************************** getText ********************************************/
   @Override
   protected String getText()
@@ -217,12 +215,7 @@ final class TasksCellDrawer extends CellDrawer
     if ( dataColumn != FIELD.Title.ordinal() || dataRow <= 0 || !( (TasksData) view.getData() ).isSummary( dataRow ) )
       return null;
 
-    double zoom = view.getZoom().get();
-    double size = Math.floor( Math.min( COLLAPSE_BOX_SIZE * zoom, h - 4.0 * zoom ) );
-    if ( size < 3.0 )
-      return null;
-    double left = x + getZoomTextInsets().getLeft() - TasksData.TITLE_CONTROL_WIDTH * zoom;
-    return new Rectangle2D( Math.floor( left ), Math.floor( y + ( h - size ) / 2.0 ), size, size );
+    return CollapseBox.getBounds( this, view.getZoom().get() );
   }
 
   /**************************************** drawContent ******************************************/
@@ -242,18 +235,7 @@ final class TasksCellDrawer extends CellDrawer
     if ( box == null )
       return;
 
-    // the base drawer clips both the title and its box to the visible part of the cell
-    gc.setStroke( Colours.CELL_BORDER.darker() );
-    gc.setLineWidth( 1.0 );
-    gc.strokeRect( box.getMinX() + 0.5, box.getMinY() + 0.5, box.getWidth() - 1.0, box.getHeight() - 1.0 );
-
-    double middleX = Math.floor( box.getMinX() + box.getWidth() / 2.0 ) + 0.5;
-    double middleY = Math.floor( box.getMinY() + box.getHeight() / 2.0 ) + 0.5;
-    double inset = Math.max( 2.0, Math.floor( box.getWidth() / 4.0 ) );
-    gc.strokeLine( box.getMinX() + inset + 0.5, middleY, box.getMaxX() - inset - 0.5, middleY );
-
     var visibility = ( (TasksView) view ).getRowVisibility();
-    if ( visibility.isCollapsed( ( (TasksData) view.getData() ).getTasks().get( dataRow ) ) )
-      gc.strokeLine( middleX, box.getMinY() + inset + 0.5, middleX, box.getMaxY() - inset - 0.5 );
+    CollapseBox.draw( gc, box, visibility.isCollapsed( ( (TasksData) view.getData() ).getTasks().get( dataRow ) ) );
   }
 }

@@ -217,6 +217,15 @@ public class MainWindow extends Scene
     showReport( report, report::refresh );
   }
 
+  /******************************* refreshSchedulePreflightFailure *******************************/
+  public void refreshSchedulePreflightFailure()
+  {
+    // update open banners without rebuilding tables from the rejected plan inputs
+    for ( Stage report : m_reports.keySet() )
+      if ( report instanceof ScheduleExceptionsWindow exceptions )
+        exceptions.refreshPreflightFailure();
+  }
+
   /*********************************** showResourceAvailability ***********************************/
   public void showResourceAvailability()
   {

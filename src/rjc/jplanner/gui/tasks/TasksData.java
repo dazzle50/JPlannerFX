@@ -27,6 +27,7 @@ import java.util.Map;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.text.FontWeight;
+import rjc.jplanner.gui.CollapseBox;
 import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Task.FIELD;
@@ -45,7 +46,6 @@ import rjc.table.view.cell.CellVisual;
 public class TasksData extends TableData implements IDataSwapRows, IDataInsertDeleteRows
 {
   private static final double            TITLE_INDENT_WIDTH    = 16.0;            // logical pixels per task indentation level
-  static final double                    TITLE_CONTROL_WIDTH   = 16.0;            // logical pixels reserved before each title
 
   private final Tasks                    m_tasks;                                 // tasks displayed by this data source
   private final CellVisual               m_disabledVisual;                        // visual for disabled cells
@@ -77,7 +77,7 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
     m_projectTitleVisual.textAlignment = Pos.CENTER_LEFT;
     var insets = m_projectTitleVisual.textInsets;
     m_projectTitleVisual.textInsets = new Insets( insets.getTop(), insets.getRight(), insets.getBottom(),
-        insets.getLeft() + TITLE_CONTROL_WIDTH );
+        insets.getLeft() + CollapseBox.CONTROL_WIDTH );
     m_summaryVisual = new CellVisual();
     m_summaryVisual.textWeight = FontWeight.BOLD;
 
@@ -175,7 +175,7 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
         visual.textWeight = summary ? FontWeight.BOLD : FontWeight.NORMAL;
         visual.textAlignment = Pos.CENTER_LEFT;
         visual.textInsets = new Insets( insets.getTop(), insets.getRight(), insets.getBottom(),
-            insets.getLeft() + level * TITLE_INDENT_WIDTH + TITLE_CONTROL_WIDTH );
+            insets.getLeft() + level * TITLE_INDENT_WIDTH + CollapseBox.CONTROL_WIDTH );
         return visual;
       } );
     }

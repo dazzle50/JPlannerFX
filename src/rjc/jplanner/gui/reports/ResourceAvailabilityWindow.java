@@ -48,6 +48,7 @@ import javafx.stage.Stage;
 import javafx.stage.WindowEvent;
 import javafx.util.Duration;
 import rjc.jplanner.Main;
+import rjc.jplanner.gui.CollapseBox;
 import rjc.jplanner.gui.TimeSpanField;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
@@ -71,9 +72,8 @@ import rjc.table.view.cell.CellDrawer;
 
 public final class ResourceAvailabilityWindow extends Stage
 {
-  private static final int    PAGE_SIZE   = 2500; // summary rows on one page
-  private static final int    SHIFT_BATCH = 50;   // working periods to reveal at a time
-  private static final double DISCLOSURE  = 22.0; // width of the expandable row control at normal zoom
+  private static final int PAGE_SIZE   = 2500; // summary rows on one page
+  private static final int SHIFT_BATCH = 50;   // working periods to reveal at a time
 
   // resource identity and the text used in the resource picker
   private record ResourceChoice( Resource resource, String label )
@@ -261,16 +261,31 @@ public final class ResourceAvailabilityWindow extends Stage
           }
 
           @Override
-          protected String getText()
+          protected void drawContent()
           {
-            // put the expand or collapse control next to the resource name
-            if ( dataColumn == 0 )
+            // draw the resource name and its box within the visible part of the cell
+            var row = dataColumn == 0 ? m_data.row( dataRow ) : null;
+            if ( row == null || row.slot() == null )
             {
-              var row = m_data.row( dataRow );
-              if ( row != null && row.slot() != null && row.slot().hasGaps() )
-                return ( row.slot() == m_expanded ? "−  " : "+  " ) + super.getText();
+              super.drawContent();
+              return;
             }
 
+            var insets = getZoomTextInsets();
+            if ( w - insets.getLeft() - insets.getRight() >= 1.0 )
+              super.drawContent();
+
+            if ( row.slot().hasGaps() )
+            {
+              var box = CollapseBox.getBounds( this, view.getZoom().get() );
+              if ( box != null )
+                CollapseBox.draw( gc, box, row.slot() != m_expanded );
+            }
+          }
+
+          @Override
+          protected String getText()
+          {
             // show precise boundaries and preserve fractional capacity
             if ( value instanceof DateTime date )
               return ReportTable.formatDate( m_plan, date );
@@ -323,8 +338,21 @@ public final class ResourceAvailabilityWindow extends Stage
     // resolve the row from the clicked cell without relying on the renderer's cached data
     int dataRow = cell.getDataRow();
     var detail = m_data.row( dataRow );
-    if ( detail != null && ( detail.slot() == null || x < DISCLOSURE * m_table.getZoom().get() )
-        && activateDetail( column, dataRow ) )
+    if ( detail == null )
+      return;
+
+    // use the drawn box bounds for expandable summaries
+    if ( detail.slot() != null )
+    {
+      if ( !detail.slot().hasGaps() )
+        return;
+      cell.getValueVisual();
+      var box = CollapseBox.getBounds( cell, m_table.getZoom().get() );
+      if ( box == null || !box.contains( point ) )
+        return;
+    }
+
+    if ( activateDetail( column, dataRow ) )
       event.consume();
   }
 

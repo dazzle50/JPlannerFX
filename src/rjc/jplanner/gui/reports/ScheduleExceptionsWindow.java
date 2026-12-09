@@ -42,7 +42,7 @@ import rjc.table.view.axis.TableAxis;
 import rjc.table.view.cell.CellDrawer;
 
 /*************************************************************************************************/
-/***************** Window for inspecting retained scheduling failures and warnings ***************/
+/********************* Window for inspecting scheduling failures and warnings *********************/
 /*************************************************************************************************/
 
 public final class ScheduleExceptionsWindow extends Stage
@@ -53,6 +53,7 @@ public final class ScheduleExceptionsWindow extends Stage
   private final ComboBox<Filter>       m_filter    = new ComboBox<>();                    // selected type of exception
   private final TextField              m_search    = new TextField();                     // search across tasks and reasons
   private final CheckBox               m_summaries = new CheckBox( "Include summaries" ); // whether to include summary rows
+  private final Label                  m_preflight = new Label();                         // latest preflight rejection banner
   private final Label                  m_status    = new Label();                         // schedule status and plan-level reason
   private final Label                  m_empty     = new Label();                         // message when the visible report has no rows
   private final TextArea               m_reason    = new TextArea();                      // complete reason for the focused table row
@@ -79,9 +80,14 @@ public final class ScheduleExceptionsWindow extends Stage
     var controls = new HBox( 8, filterLabel, m_filter, searchLabel, m_search, m_summaries );
     controls.setAlignment( Pos.CENTER_LEFT );
 
+    m_preflight.setWrapText( true );
+    m_preflight.setMaxWidth( Double.MAX_VALUE );
+    m_preflight.setPadding( new Insets( 6, 8, 6, 8 ) );
+    m_preflight.setStyle( "-fx-background-color: derive(-fx-control-inner-background, -8%); -fx-font-weight: bold;" );
+    m_preflight.managedProperty().bind( m_preflight.visibleProperty() );
     m_status.setWrapText( true );
     m_empty.managedProperty().bind( m_empty.visibleProperty() );
-    var header = new VBox( 8, m_status, controls, m_empty );
+    var header = new VBox( 8, m_preflight, m_status, controls, m_empty );
     header.setPadding( new Insets( 8 ) );
 
     var reasonLabel = new Label( "Reason" );
@@ -144,6 +150,7 @@ public final class ScheduleExceptionsWindow extends Stage
   public void refresh()
   {
     // refresh the retained diagnostics and keep the active filters
+    refreshPreflightFailure();
     String status = switch ( m_plan.getScheduleOutcome() )
     {
       case NONE -> "No schedule results";
@@ -157,6 +164,17 @@ public final class ScheduleExceptionsWindow extends Stage
 
     m_data.refresh();
     applyFilters();
+  }
+
+  /************************************* refreshPreflightFailure *********************************/
+  public void refreshPreflightFailure()
+  {
+    // show the rejected request above the independent retained schedule status and rows
+    String reason = m_plan.getSchedulePreflightFailure();
+    m_preflight.setVisible( reason != null );
+    String retained = m_plan.getScheduleOutcome() == ScheduleOutcome.NONE ? ""
+        : "\nShowing results from the previous run.";
+    m_preflight.setText( reason == null ? "" : "Latest scheduling request rejected — " + reason + retained );
   }
 
   /***************************************** applyFilters ****************************************/

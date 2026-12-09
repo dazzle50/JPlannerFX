@@ -66,6 +66,7 @@ public class Plan
 
   private ScheduleOutcome m_scheduleOutcome;      // outcome of the retained scheduling attempt
   private String          m_scheduleReason;       // reason the retained attempt is partial
+  private String          m_preflightFailure;     // reason the latest scheduling request was rejected
   private boolean         m_scheduleOutOfDate;    // whether retained results precede relevant input changes
   private long            m_scheduleRevision;     // changes to retained results, independent of input history
 
@@ -201,6 +202,20 @@ public class Plan
     return m_scheduleReason;
   }
 
+  /********************************* getSchedulePreflightFailure *********************************/
+  public String getSchedulePreflightFailure()
+  {
+    // return the transient rejection reason for the report banner
+    return m_preflightFailure;
+  }
+
+  /********************************* setSchedulePreflightFailure *********************************/
+  public void setSchedulePreflightFailure( String reason )
+  {
+    // record the rejection without changing retained results or their revision
+    m_preflightFailure = reason;
+  }
+
   /************************************* isScheduleOutOfDate *************************************/
   public boolean isScheduleOutOfDate()
   {
@@ -233,6 +248,7 @@ public class Plan
     clearAllocationResults();
     m_scheduleOutcome = ScheduleOutcome.NONE;
     m_scheduleReason = null;
+    m_preflightFailure = null;
     m_scheduleOutOfDate = false;
   }
 
@@ -266,6 +282,7 @@ public class Plan
     // the caller must install and validate the actual result before recording its final outcome
     m_scheduleOutcome = outcome;
     m_scheduleReason = reason;
+    m_preflightFailure = null;
     m_scheduleOutOfDate = false;
     m_scheduleRevision++;
   }
