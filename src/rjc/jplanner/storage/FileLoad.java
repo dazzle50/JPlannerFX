@@ -39,36 +39,15 @@ import rjc.table.signal.ObservableStatus.Level;
 
 public class FileLoad
 {
-  private XMLStreamReader m_xml;
-  private String          m_savedBy;   // who saved the file
-  private DateTime        m_savedWhen; // when file was saved
-
   /***************************************** constructor *****************************************/
   public FileLoad( PlanContext context, File file )
   {
     // read and validate a saved plan before replacing the open plan
     Utils.trace( "Starting to read '" + file.getPath() + "'" );
 
-    try ( var input = Files.newInputStream( file.toPath() ) )
+    try
     {
-      // open file as XML stream
-      var factory = XMLInputFactory.newInstance();
-      factory.setProperty( XMLInputFactory.SUPPORT_DTD, false );
-      factory.setProperty( XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false );
-      m_xml = factory.createXMLStreamReader( input );
-
-      // check file is a valid JPlannerFX XML file and process its attributes
-      processJPlanner();
-
-      // validate the whole document before replacing the current plan
-      var newPlan = processPlan();
-      while ( m_xml.hasNext() )
-        m_xml.next();
-
-      newPlan.setFilename( file.getName() );
-      newPlan.setFileLocation( file.getCanonicalFile().getParentFile().getPath() );
-      newPlan.setSavedBy( m_savedBy );
-      newPlan.setSavedWhen( m_savedWhen );
+      var newPlan = read( file );
       context.getGui().closePlanWindows();
       context.replacePlan( newPlan );
 
@@ -81,91 +60,89 @@ public class FileLoad
       context.getStatus().update( Level.ERROR, "Error reading '" + file.getPath() + "' : " + exception.getMessage() );
       Utils.trace( "ERROR reading '" + file.getPath() + "'", exception );
     }
-    finally
-    {
-      closeXmlReader();
-    }
   }
 
-  /*************************************** processJPlanner ***************************************/
-  private void processJPlanner() throws Exception
+  /******************************************** read *********************************************/
+  static Plan read( File file ) throws Exception
   {
-    // validate the document root and read its save metadata
-    if ( m_xml.nextTag() != XMLStreamConstants.START_ELEMENT || !XmlLabels.XML_JPLANNER.equals( m_xml.getLocalName() ) )
-      throw new IOException( "Expected document root '" + XmlLabels.XML_JPLANNER + "'" );
-
-    // document-level attributes include format version and compatibility information
-    for ( int i = 0; i < m_xml.getAttributeCount(); i++ )
+    // load and validate the complete document before returning the plan
+    try ( var input = Files.newInputStream( file.toPath() ) )
     {
-      String attrib = m_xml.getAttributeLocalName( i );
-      String value = m_xml.getAttributeValue( i );
+      var factory = XMLInputFactory.newInstance();
+      factory.setProperty( XMLInputFactory.SUPPORT_DTD, false );
+      factory.setProperty( XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false );
+      var xml = factory.createXMLStreamReader( input );
 
-      switch ( attrib )
+      try
       {
-        case XmlLabels.XML_FORMAT -> {
-          // ignored for now
+        // validate the root and read the save metadata from its attributes
+        if ( xml.nextTag() != XMLStreamConstants.START_ELEMENT || !XmlLabels.XML_JPLANNER.equals( xml.getLocalName() ) )
+          throw new IOException( "Expected document root '" + XmlLabels.XML_JPLANNER + "'" );
+
+        String savedBy = null;
+        DateTime savedWhen = null;
+        for ( int i = 0; i < xml.getAttributeCount(); i++ )
+        {
+          String attrib = xml.getAttributeLocalName( i );
+          String value = xml.getAttributeValue( i );
+
+          switch ( attrib )
+          {
+            case XmlLabels.XML_FORMAT, XmlLabels.XML_SAVENAME, XmlLabels.XML_SAVEWHERE -> {
+              // use the opened file for its name and location
+            }
+            case XmlLabels.XML_SAVEUSER -> savedBy = value;
+            case XmlLabels.XML_SAVEWHEN -> savedWhen = DateTime.parse( value );
+            default -> Utils.trace( "Unhandled attribute '" + attrib + "' = '" + value + "'" );
+          }
         }
-        case XmlLabels.XML_SAVENAME -> {
-          // ignored
-        }
-        case XmlLabels.XML_SAVEWHERE -> {
-          // ignored
-        }
-        case XmlLabels.XML_SAVEUSER -> m_savedBy = value;
-        case XmlLabels.XML_SAVEWHEN -> m_savedWhen = DateTime.parse( value );
-        default -> Utils.trace( "Unhandled attribute '" + attrib + "' = '" + value + "'" );
+
+        // the parser can still find malformed XML after the plan data
+        Plan plan = processPlan( xml );
+        while ( xml.hasNext() )
+          xml.next();
+
+        plan.setFilename( file.getName() );
+        plan.setFileLocation( file.getCanonicalFile().getParentFile().getPath() );
+        plan.setSavedBy( savedBy );
+        plan.setSavedWhen( savedWhen );
+        return plan;
+      }
+      finally
+      {
+        closeXmlReader( xml );
       }
     }
   }
 
   /***************************************** processPlan *****************************************/
-  private Plan processPlan() throws Exception
+  private static Plan processPlan( XMLStreamReader xml ) throws Exception
   {
     // read one direct plan-data element and ignore unused sections such as display data
     Plan plan = null;
-    while ( m_xml.nextTag() == XMLStreamConstants.START_ELEMENT )
+    while ( xml.nextTag() == XMLStreamConstants.START_ELEMENT )
     {
-      if ( XmlLabels.XML_PLAN_DATA.equals( m_xml.getLocalName() ) )
+      if ( XmlLabels.XML_PLAN_DATA.equals( xml.getLocalName() ) )
       {
         if ( plan != null )
           throw new IOException( "Duplicate plan-data section" );
-        plan = new XmlPlanReader().read( m_xml );
+        plan = new XmlPlanReader().read( xml );
       }
       else
-        skipSection();
+        XmlTraversal.skipElement( xml );
     }
     if ( plan == null )
       throw new IOException( "Missing plan-data section" );
     return plan;
   }
 
-  /***************************************** skipSection *****************************************/
-  private void skipSection() throws XMLStreamException
-  {
-    // consume the current XML section through its matching closing tag
-    int depth = 1;
-    while ( depth != 0 )
-    {
-      switch ( m_xml.next() )
-      {
-        case XMLStreamConstants.START_ELEMENT -> depth++;
-        case XMLStreamConstants.END_ELEMENT -> depth--;
-        default -> {
-        }
-      }
-    }
-  }
-
   /*************************************** closeXmlReader ****************************************/
-  private void closeXmlReader()
+  private static void closeXmlReader( XMLStreamReader xml )
   {
-    // close XML reader without changing constructor control flow
-    if ( m_xml == null )
-      return;
-
+    // close the XML reader without masking a read failure
     try
     {
-      m_xml.close();
+      xml.close();
     }
     catch ( XMLStreamException exception )
     {

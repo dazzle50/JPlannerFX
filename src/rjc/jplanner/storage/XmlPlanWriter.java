@@ -205,8 +205,12 @@ public final class XmlPlanWriter
   private static String formatHundredths( int hundredths )
   {
     // write the stored digits directly so the reader always gets plain decimal notation
+    int whole = hundredths / 100;
     int fraction = hundredths % 100;
-    String decimal = hundredths / 100 + "." + fraction / 10;
+    if ( fraction == 0 )
+      return Integer.toString( whole );
+
+    String decimal = whole + "." + fraction / 10;
     return fraction % 10 == 0 ? decimal : decimal + fraction % 10;
   }
 
