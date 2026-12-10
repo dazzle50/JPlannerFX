@@ -1374,21 +1374,34 @@ final class TaskDateCalculation
             if ( direct && matches.size() != 1 )
               throw new IllegalArgumentException(
                   "Assignment '" + assignment.tag() + "' must match one named resource" );
-            double maximum = assignment.allAvailable() ? Double.POSITIVE_INFINITY : assignment.quantity();
-
             assignmentCount += matches.size();
             if ( assignmentCount > MAX_CALENDAR_WORK )
               throw new IllegalArgumentException( "Resource assignment configuration exceeds the workload limit" );
+
+            // resolve percentage caps from configured capacity before considering calendars or other requests
+            boolean percentage = assignment.mode() == TaskResources.QuantityMode.PERCENT;
+            boolean allAvailable = assignment.mode() == TaskResources.QuantityMode.ALL_AVAILABLE
+                || percentage && assignment.quantity() == 100;
+            long maximum10000 = assignment.quantity() * 100L;
+            if ( percentage && !allAvailable )
+            {
+              long totalCapacity100 = 0;
+              for ( Resource resource : matches )
+                totalCapacity100 += resource.getAvailableHundredths();
+              maximum10000 = totalCapacity100 * assignment.quantity();
+            }
+
+            // use the independent allocation path only when it can represent a direct cap exactly
+            boolean independent = direct && ( allAvailable || maximum10000 % 100 == 0 );
             int[] indexes = new int[matches.size()];
             int count = 0;
             for ( Resource resource : matches )
             {
               NamedResource named = namedResources.computeIfAbsent( resource,
                   match -> prepareResource( plan, match, assignment.tag() ) );
-              int cap = direct && !assignment.allAvailable()
-                  ? Math.min( named.capacity100(), (int) Math.round( maximum * 100 ) )
+              int cap = independent && !allAvailable ? (int) Math.min( named.capacity100(), maximum10000 / 100 )
                   : named.capacity100();
-              if ( cap > 0 && maximum > 0.0 )
+              if ( cap > 0 && ( allAvailable || maximum10000 > 0 ) )
               {
                 NamedAssignment pair = pairs.get( resource );
                 if ( pair == null )
@@ -1420,8 +1433,9 @@ final class TaskDateCalculation
             }
             if ( count > 0 )
             {
+              long maximum = allAvailable ? GroupAssignmentAllocator.ALL_AVAILABLE : maximum10000;
               requests.add( new GroupAssignmentAllocator.Request( maximum, Arrays.copyOf( indexes, count ) ) );
-              coordinate |= !direct;
+              coordinate |= !independent;
             }
           }
 

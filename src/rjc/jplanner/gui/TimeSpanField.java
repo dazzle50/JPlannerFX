@@ -35,11 +35,11 @@ import rjc.table.signal.ObservableStatus.Level;
 
 public class TimeSpanField extends ButtonField
 {
-  private final DecimalFormat m_format;               // format numeric values from the spin control
-  private TimeSpan            m_span;                 // last valid time-span, null when blank
-  private Unit                m_unit  = Unit.SECONDS; // selected unit, retained while blank
-  private boolean             m_updating;             // suppress parsing while normalising text
-  private boolean             m_valid = true;         // current text is valid, including blank input
+  private final DecimalFormat m_format;            // format numeric values from the spin control
+  private TimeSpan            m_span;              // last valid time-span, null when blank
+  private Unit                m_unit  = Unit.DAYS; // selected unit, retained while blank
+  private boolean             m_updating;          // suppress parsing while normalising text
+  private boolean             m_valid = true;      // current text is valid, including blank input
 
   /**************************************** constructor ******************************************/
   public TimeSpanField()
@@ -52,7 +52,7 @@ public class TimeSpanField extends ButtonField
 
     textProperty().addListener( ( property, oldText, newText ) -> checkText() );
     focusedProperty().addListener( ( property, oldFocus, newFocus ) -> checkFocus( newFocus ) );
-    setValue( new TimeSpan( "0S" ) );
+    setValue( new TimeSpan( "0d" ) );
 
     // ensure caret and anchor positions stay in the number, including when no suffix is shown
     caretPositionProperty().addListener( ( property, oldPos, newPos ) ->

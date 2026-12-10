@@ -62,7 +62,7 @@ final class TasksCellDrawer extends CellDrawer
       if ( summary || type == TaskType.FIXED_PERIOD || type.hasFixedWork() )
         return getCalculatedDurationText( task );
 
-      return hasValidDates( task.getTiming() ) ? super.getText() : null;
+      return type == TaskType.ASAP_FIXED_DURATION || hasValidDates( task.getTiming() ) ? super.getText() : null;
     }
 
     if ( dataRow >= 0 && dataColumn == FIELD.End.ordinal()

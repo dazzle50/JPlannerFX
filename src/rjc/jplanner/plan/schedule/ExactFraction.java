@@ -53,15 +53,6 @@ final class ExactFraction implements Comparable<ExactFraction>
     return new ExactFraction( BigInteger.valueOf( numerator ), BigInteger.valueOf( denominator ) );
   }
 
-  /******************************************* decimal *******************************************/
-  static ExactFraction decimal( double quantity )
-  {
-    // recover the entered decimal quantity from the assignment
-    BigDecimal value = BigDecimal.valueOf( quantity );
-    return value.scale() <= 0 ? new ExactFraction( value.toBigIntegerExact(), BigInteger.ONE )
-        : new ExactFraction( value.unscaledValue(), BigInteger.TEN.pow( value.scale() ) );
-  }
-
   /******************************************* isZero ********************************************/
   boolean isZero()
   {

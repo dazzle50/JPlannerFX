@@ -34,33 +34,28 @@ import rjc.table.Utils;
 
 public class TaskResources
 {
-  private static final int     MAX_QUANTITY100  = 9999999;                                // 99999.99 units
-  private static final Pattern NUMBER_QUANTITY  = Pattern.compile( "\\d+(\\.\\d{1,2})?" );
-  private static final Pattern PERCENT_QUANTITY = Pattern.compile( "\\d+" );
+  private static final int     MAX_QUANTITY100 = 9999999;                                    // 99999.99 units
+  private static final Pattern DIGITS          = Pattern.compile( "\\d+" );                  // unsigned integer digits
+  private static final String  UNIT_RANGE      = "Use a quantity from 0 to 99999.99 units."; // unit range guidance
+  private static final String  PERCENT_RANGE   = "Use a whole percentage from 0% to 100%.";  // percentage range guidance
 
-  private enum QuantityMode
+  // syntax used to express the quantity for a resource tag
+  public enum QuantityMode
   {
-    ALL_AVAILABLE, EXPLICIT
+    DEFAULT, UNITS, PERCENT, ALL_AVAILABLE
   }
 
-  private enum DisplayStyle
-  {
-    NUMBER, PERCENT
-  }
-
-  public record Assignment( String tag, boolean allAvailable, double quantity )
+  // quantity is in hundredths of a unit for unit requests and whole percent for percentage requests
+  public record Assignment( String tag, QuantityMode mode, int quantity )
   {
   }
 
-  private record ParsedAssignment( String tag, QuantityMode mode, int quantity100, DisplayStyle style )
-  {
-  }
-
-  private ParsedAssignment[] m_assignments;
+  private Assignment[] m_assignments; // assignments in tag entry order
 
   /******************************************* parse *********************************************/
   public static TaskResources parse( String text, Resources resources )
   {
+    // parse and combine assignments in tag entry order
     if ( resources == null )
       throw new IllegalArgumentException( "Resources cannot be null when parsing task resources" );
 
@@ -68,21 +63,17 @@ public class TaskResources
     if ( text == null || text.isBlank() )
       return null;
 
-    var assignments = new LinkedHashMap<String, ParsedAssignment>();
+    var assignments = new LinkedHashMap<String, Assignment>();
     for ( var part : text.split( "," ) )
       parsePart( assignments, part, resources );
 
-    if ( assignments.isEmpty() )
-      return null;
-
-    var taskResources = new TaskResources();
-    taskResources.m_assignments = assignments.values().toArray( new ParsedAssignment[0] );
-    return taskResources;
+    return fromAssignments( assignments );
   }
 
   /***************************************** parsePart ******************************************/
-  private static void parsePart( Map<String, ParsedAssignment> assignments, String part, Resources resources )
+  private static void parsePart( Map<String, Assignment> assignments, String part, Resources resources )
   {
+    // add a new assignment or combine it with the earlier request for the same tag
     if ( part.isBlank() )
       return;
 
@@ -95,103 +86,140 @@ public class TaskResources
   }
 
   /************************************** parseAssignment ***************************************/
-  private static ParsedAssignment parseAssignment( String part, Resources resources )
+  private static Assignment parseAssignment( String part, Resources resources )
   {
+    // read the quantity mode and validate the resource tag
     var text = part.trim();
     var open = text.indexOf( '[' );
-    var close = text.lastIndexOf( ']' );
+    var close = text.indexOf( ']' );
 
     if ( open < 0 && close < 0 )
-      return validateTag( Utils.clean( text ), QuantityMode.ALL_AVAILABLE, 0, DisplayStyle.NUMBER, resources );
+      return validateTag( Utils.clean( text ), QuantityMode.DEFAULT, 100, resources );
 
-    if ( open < 0 || close < 0 || close < open || close != text.length() - 1 || text.indexOf( '[', open + 1 ) >= 0
-        || text.indexOf( ']', close + 1 ) >= 0 )
-      throw new IllegalArgumentException( "Invalid resource assignment: " + text );
+    if ( open < 0 || close < open || close != text.length() - 1 || text.indexOf( '[', open + 1 ) >= 0 )
+      throw new IllegalArgumentException( "Invalid resource assignment '" + text + "' incorrect square brackets" );
 
     var tag = Utils.clean( text.substring( 0, open ) );
     var quantity = Utils.clean( text.substring( open + 1, close ) );
     if ( quantity.isBlank() )
-      throw new IllegalArgumentException( "Missing resource quantity: " + text );
+      throw new IllegalArgumentException(
+          "Missing resource quantity in '" + text + "' (enter units, whole percentage, or 'all' inside the brackets)" );
 
     if ( quantity.equalsIgnoreCase( "all" ) )
-      return validateTag( tag, QuantityMode.ALL_AVAILABLE, 0, DisplayStyle.NUMBER, resources );
+      return validateTag( tag, QuantityMode.ALL_AVAILABLE, 0, resources );
 
     if ( quantity.endsWith( "%" ) )
-      return validateTag( tag, QuantityMode.EXPLICIT, parsePercentQuantity( quantity ), DisplayStyle.PERCENT,
-          resources );
+      return validateTag( tag, QuantityMode.PERCENT, parsePercentQuantity( quantity ), resources );
 
-    return validateTag( tag, QuantityMode.EXPLICIT, parseNumberQuantity( quantity ), DisplayStyle.NUMBER, resources );
+    return validateTag( tag, QuantityMode.UNITS, parseNumberQuantity( quantity ), resources );
   }
 
   /*************************************** validateTag ******************************************/
-  private static ParsedAssignment validateTag( String tag, QuantityMode mode, int quantity100, DisplayStyle style,
-      Resources resources )
+  private static Assignment validateTag( String tag, QuantityMode mode, int quantity, Resources resources )
   {
+    // require an existing resource tag before keeping the request
     if ( tag.isBlank() )
       throw new IllegalArgumentException( "Missing resource tag" );
 
     if ( resources.findByTag( tag ).isEmpty() )
       throw new IllegalArgumentException( "Unknown resource tag: " + tag );
 
-    return new ParsedAssignment( tag, mode, quantity100, style );
+    return new Assignment( tag, mode, quantity );
   }
 
   /************************************ parseNumberQuantity *************************************/
   private static int parseNumberQuantity( String text )
   {
-    if ( !NUMBER_QUANTITY.matcher( text ).matches() )
-      throw new IllegalArgumentException( "Invalid resource quantity: " + text );
+    // validate each part of the decimal before converting it to hundredths
+    if ( text.startsWith( "-" ) )
+      throw new IllegalArgumentException( "Resource quantity '" + text + "' cannot be negative" );
 
-    var decimal = text.indexOf( '.' );
-    long quantity100;
-    if ( decimal < 0 )
-      quantity100 = Long.parseLong( text ) * 100;
-    else
+    int decimal = text.indexOf( '.' );
+    String wholeDigits = decimal < 0 ? text : text.substring( 0, decimal );
+    String fraction = decimal < 0 ? "0" : text.substring( decimal + 1 );
+
+    if ( fraction.isEmpty() )
+      throw new IllegalArgumentException( "Resource quantity '" + text + "' needs digits after the decimal point" );
+    if ( ( !wholeDigits.isEmpty() && !DIGITS.matcher( wholeDigits ).matches() )
+        || !DIGITS.matcher( fraction ).matches() )
+      throw new IllegalArgumentException( "Invalid resource quantity '" + text + "'" );
+    if ( fraction.length() > 2 )
+      throw new IllegalArgumentException( "Resource quantity '" + text + "' has more than two decimal places" );
+
+    try
     {
-      var whole = Long.parseLong( text.substring( 0, decimal ) );
-      var fraction = text.substring( decimal + 1 );
+      int whole = wholeDigits.isEmpty() ? 0 : Integer.parseInt( wholeDigits );
+      int fraction100 = Integer.parseInt( fraction );
       if ( fraction.length() == 1 )
-        fraction += "0";
-      quantity100 = whole * 100 + Integer.parseInt( fraction );
+        fraction100 *= 10;
+      return checkRange( whole * 100L + fraction100, text );
     }
-
-    return checkRange( quantity100, text );
+    catch ( NumberFormatException exception )
+    {
+      throw new IllegalArgumentException( "Resource quantity out of range for '" + text + "'. " + UNIT_RANGE,
+          exception );
+    }
   }
 
   /************************************ parsePercentQuantity ************************************/
   private static int parsePercentQuantity( String text )
   {
+    // restrict whole percentages to the full configured capacity
     var number = text.substring( 0, text.length() - 1 );
-    if ( !PERCENT_QUANTITY.matcher( number ).matches() )
-      throw new IllegalArgumentException( "Invalid resource percent quantity: " + text );
+    if ( number.startsWith( "-" ) )
+      throw new IllegalArgumentException( "Resource percentage '" + text + "' cannot be negative" );
+    if ( !DIGITS.matcher( number ).matches() )
+      throw new IllegalArgumentException( "Invalid resource percentage '" + text + "'. " + PERCENT_RANGE );
 
-    return checkRange( Long.parseLong( number ), text );
+    try
+    {
+      int percent = Integer.parseInt( number );
+      if ( percent > 100 )
+        throw new IllegalArgumentException( "Resource percentage out of range for '" + text + "'. " + PERCENT_RANGE );
+
+      return percent;
+    }
+    catch ( NumberFormatException exception )
+    {
+      throw new IllegalArgumentException( "Resource percentage out of range for '" + text + "'. " + PERCENT_RANGE,
+          exception );
+    }
   }
 
   /**************************************** checkRange ******************************************/
   private static int checkRange( long quantity100, String text )
   {
+    // apply the same unit limit to both entered and combined quantities
     if ( quantity100 < 0 || quantity100 > MAX_QUANTITY100 )
-      throw new IllegalArgumentException( "Resource quantity out of range: " + text );
+      throw new IllegalArgumentException( "Resource quantity out of range for '" + text + "'. " + UNIT_RANGE );
 
     return (int) quantity100;
   }
 
   /****************************************** combine *******************************************/
-  private static ParsedAssignment combine( ParsedAssignment first, ParsedAssignment second )
+  private static Assignment combine( Assignment first, Assignment second )
   {
+    // combine identical tags without mixing quantities with different capacity bases
     if ( first.mode() == QuantityMode.ALL_AVAILABLE && second.mode() == QuantityMode.ALL_AVAILABLE )
       return first;
 
     if ( first.mode() == QuantityMode.ALL_AVAILABLE || second.mode() == QuantityMode.ALL_AVAILABLE )
       throw new IllegalArgumentException( "Cannot combine all-available and explicit quantities for: " + first.tag() );
 
-    var quantity100 = (long) first.quantity100() + second.quantity100();
-    checkRange( quantity100, first.tag() );
-    var style = first.style() == DisplayStyle.PERCENT && second.style() == DisplayStyle.PERCENT ? DisplayStyle.PERCENT
-        : DisplayStyle.NUMBER;
+    int quantity = first.quantity() + second.quantity();
+    if ( first.mode() == QuantityMode.PERCENT || second.mode() == QuantityMode.PERCENT )
+    {
+      if ( first.mode() != second.mode() )
+        throw new IllegalArgumentException( "Cannot combine unit and percentage quantities for: " + first.tag() );
 
-    return new ParsedAssignment( first.tag(), QuantityMode.EXPLICIT, (int) quantity100, style );
+      if ( quantity > 100 )
+        throw new IllegalArgumentException(
+            "Combined resource percentage for '" + first.tag() + "' cannot exceed 100%" );
+
+      return new Assignment( first.tag(), QuantityMode.PERCENT, quantity );
+    }
+
+    return new Assignment( first.tag(), QuantityMode.UNITS, checkRange( quantity, first.tag() ) );
   }
 
   /******************************************* size **********************************************/
@@ -203,14 +231,14 @@ public class TaskResources
   /**************************************** assignments *****************************************/
   public List<Assignment> assignments()
   {
+    // return a snapshot so callers cannot change the stored requests
     if ( m_assignments == null )
       return List.of();
 
     var list = new ArrayList<Assignment>( m_assignments.length );
 
     for ( var assignment : m_assignments )
-      list.add( new Assignment( assignment.tag(), assignment.mode() == QuantityMode.ALL_AVAILABLE,
-          assignment.quantity100() / 100.0 ) );
+      list.add( assignment );
 
     return list;
   }
@@ -218,18 +246,19 @@ public class TaskResources
   /**************************************** replaceTag ******************************************/
   public TaskResources replaceTag( String oldTag, String newTag )
   {
+    // replace the tag while preserving its quantity mode and combining any matching requests
     if ( oldTag == null || oldTag.isBlank() || newTag == null || newTag.isBlank() || m_assignments == null )
       return this;
 
     if ( !containsTag( oldTag ) )
       return this;
 
-    var assignments = new LinkedHashMap<String, ParsedAssignment>();
+    var assignments = new LinkedHashMap<String, Assignment>();
 
     for ( var assignment : m_assignments )
     {
       var tag = assignment.tag().equals( oldTag ) ? newTag : assignment.tag();
-      var mapped = new ParsedAssignment( tag, assignment.mode(), assignment.quantity100(), assignment.style() );
+      var mapped = new Assignment( tag, assignment.mode(), assignment.quantity() );
       var existing = assignments.get( tag );
 
       if ( existing == null )
@@ -244,10 +273,11 @@ public class TaskResources
   /***************************************** removeTag ******************************************/
   public TaskResources removeTag( String tag )
   {
+    // remove the matching request and retain the order of the remaining tags
     if ( tag == null || tag.isBlank() || m_assignments == null )
       return this;
 
-    var assignments = new LinkedHashMap<String, ParsedAssignment>();
+    var assignments = new LinkedHashMap<String, Assignment>();
     boolean changed = false;
 
     for ( var assignment : m_assignments )
@@ -273,13 +303,14 @@ public class TaskResources
   }
 
   /************************************** fromAssignments ***************************************/
-  private static TaskResources fromAssignments( LinkedHashMap<String, ParsedAssignment> assignments )
+  private static TaskResources fromAssignments( LinkedHashMap<String, Assignment> assignments )
   {
+    // store the requests in tag order, or represent an empty cell with null
     if ( assignments.isEmpty() )
       return null;
 
     var taskResources = new TaskResources();
-    taskResources.m_assignments = assignments.values().toArray( new ParsedAssignment[0] );
+    taskResources.m_assignments = assignments.values().toArray( new Assignment[0] );
     return taskResources;
   }
 
@@ -296,15 +327,16 @@ public class TaskResources
   }
 
   /************************************** assignmentToString ************************************/
-  private static String assignmentToString( ParsedAssignment assignment )
+  private static String assignmentToString( Assignment assignment )
   {
-    if ( assignment.mode() == QuantityMode.ALL_AVAILABLE )
-      return assignment.tag();
-
-    if ( assignment.style() == DisplayStyle.PERCENT )
-      return assignment.tag() + "[" + assignment.quantity100() + "%]";
-
-    return assignment.tag() + "[" + formatNumber( assignment.quantity100() ) + "]";
+    // keep the quantity mode when displaying or saving the assignment
+    return switch ( assignment.mode() )
+    {
+      case DEFAULT -> assignment.tag();
+      case UNITS -> assignment.tag() + "[" + formatNumber( assignment.quantity() ) + "]";
+      case PERCENT -> assignment.tag() + "[" + assignment.quantity() + "%]";
+      case ALL_AVAILABLE -> assignment.tag() + "[all]";
+    };
   }
 
   /**************************************** formatNumber ****************************************/

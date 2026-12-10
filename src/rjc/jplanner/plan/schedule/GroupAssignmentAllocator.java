@@ -28,8 +28,10 @@ import java.util.function.IntConsumer;
 
 final class GroupAssignmentAllocator
 {
-  // finite aggregate maximum, or positive infinity for all available
-  record Request( double maximum, int[] members )
+  static final long ALL_AVAILABLE = -1; // request all remaining capacity
+
+  // aggregate maximum in ten-thousandths of a unit and the matching resource indexes
+  record Request( long maximum10000, int[] members )
   {
   }
 
@@ -57,7 +59,7 @@ final class GroupAssignmentAllocator
     for ( int index = 0; index < requests.size(); index++ )
     {
       Request request = requests.get( index );
-      if ( Double.isInfinite( request.maximum() ) )
+      if ( request.maximum10000() == ALL_AVAILABLE )
       {
         m_maxima[index] = ExactFraction.ZERO;
         for ( int member : request.members() )
@@ -65,7 +67,7 @@ final class GroupAssignmentAllocator
       }
       else
       {
-        m_maxima[index] = ExactFraction.decimal( request.maximum() );
+        m_maxima[index] = ExactFraction.of( request.maximum10000(), 10_000 );
         int[] members = request.members();
         matches += members.length;
         m_slots[index] = new int[members.length];
