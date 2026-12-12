@@ -92,12 +92,12 @@ public class XmlLabels
   // 'schedule results' labels
   public static final String XML_SCHEDULE_RESULTS     = "schedule-results";     // retained schedule section
   public static final String XML_TASK_RESULT          = "task-result";          // retained leaf or summary result keyed by task id
-  public static final String XML_ALLOCATION           = "allocation";           // measured task-resource interval
+  public static final String XML_ALLOCATION           = "allocation";           // measured row with calendar-backed bounds
   public static final String XML_VERSION              = "version";              // schedule results format version
   public static final String XML_OUTCOME              = "outcome";              // retained schedule outcome
   public static final String XML_OUT_OF_DATE          = "out-of-date";          // whether the retained results are stale
   public static final String XML_REASON               = "reason";               // reason for the schedule outcome
-  public static final String XML_ALLOCATIONS_MEASURED = "allocations-measured"; // distinguishes a measured empty store from older results
+  public static final String XML_ALLOCATIONS_MEASURED = "allocations-measured"; // whether the result includes allocation measurements
   public static final String XML_ROUNDED_END          = "rounded-end";          // task finish after rounding
   public static final String XML_START_STATUS         = "start-status";         // task start status
   public static final String XML_END_STATUS           = "end-status";           // task finish status
@@ -107,8 +107,8 @@ public class XmlLabels
   public static final String XML_WARNINGS             = "warnings";             // task warning codes
   public static final String XML_TASK_ID              = "task-id";              // allocation task id
   public static final String XML_RESOURCE_ID          = "resource-id";          // allocation resource id
-  public static final String XML_START_MILLIS         = "start-millis";         // allocation start in milliseconds
-  public static final String XML_END_MILLIS           = "end-millis";           // allocation end in milliseconds
+  public static final String XML_START_MILLIS         = "start-millis";         // first occupied instant in serial milliseconds
+  public static final String XML_END_MILLIS           = "end-millis";           // exclusive end of the last occupied period
   public static final String XML_QUANTITY             = "quantity";             // allocated resource quantity
 
   // 'display' labels

@@ -64,7 +64,7 @@ final class XmlTaskReader
   }
 
   /******************************************** read *********************************************/
-  void read() throws IOException, XMLStreamException
+  boolean read() throws IOException, XMLStreamException
   {
     // pre-size with blank tasks so processTask can populate by id in any order
     int count = m_indents.length;
@@ -80,12 +80,13 @@ final class XmlTaskReader
         m_tasks.setIndents( m_indents );
 
         // now that every task slot is populated, cross-references can finally be resolved
+        boolean discardedReferences = false;
         for ( int id = 0; id < count; id++ )
         {
-          applyTaskReference( id, Task.FIELD.Predecessors, m_predecessors[id] );
-          applyTaskReference( id, Task.FIELD.Resources, m_resources[id] );
+          discardedReferences |= applyTaskReference( id, Task.FIELD.Predecessors, m_predecessors[id] );
+          discardedReferences |= applyTaskReference( id, Task.FIELD.Resources, m_resources[id] );
         }
-        return;
+        return discardedReferences;
       }
       if ( !m_xml.isStartElement() )
         continue;
@@ -185,14 +186,15 @@ final class XmlTaskReader
   }
 
   /************************************* applyTaskReference **************************************/
-  private void applyTaskReference( int id, Task.FIELD field, String value )
+  private boolean applyTaskReference( int id, Task.FIELD field, String value )
   {
-    // nothing was stashed for this task, so there's nothing to resolve
+    // resolve a saved reference and report whether recovery discarded it
     if ( value == null )
-      return;
+      return false;
 
     String problem = m_tasks.setValue( id, field.ordinal(), value, true );
     if ( problem != null )
       Utils.trace( "Task " + id + " " + field + ": " + problem );
+    return problem != null;
   }
 }

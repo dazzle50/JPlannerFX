@@ -287,8 +287,8 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
   /**
    * IDataSwapRows - Swaps two rows in the data model to support row reordering/sorting.
    *
-   * @param row1  data-based index of the first row
-   * @param row2  data-based index of the second row
+   * @param row1 data-based index of the first row
+   * @param row2 data-based index of the second row
    * @return {@code true} after swapping the rows
    * @throws IndexOutOfBoundsException if either row index is out of range
    */
@@ -341,12 +341,12 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
   /**
    * IDataInsertDeleteRows - Inserts one or more rows at the specified position.
    *
-   * @param insertIndex  data-based insertion index, from 0 through the current row count
-   * @param rowData      non-null list of day-types; {@code null} elements receive default content
+   * @param insertIndex data-based insertion index, from 0 through the current row count
+   * @param rowData     non-null list of day-types; {@code null} elements receive default content
    * @return {@code true} if at least one row was inserted, {@code false} if the list is empty
    * @throws IndexOutOfBoundsException if {@code insertIndex} is out of range
-   * @throws IllegalArgumentException if supplied rows have invalid types or duplicate names
-   * @throws NullPointerException if {@code rowData} is {@code null}
+   * @throws IllegalArgumentException  if supplied rows have invalid types or duplicate names
+   * @throws NullPointerException      if {@code rowData} is {@code null}
    */
   @Override
   public boolean insertRows( int insertIndex, List<Object> rowData )
@@ -370,11 +370,11 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
   /**
    * IDataInsertDeleteRows - Deletes a contiguous range of rows from the data model.
    *
-   * @param deleteIndex  data-based index of the first row to delete
-   * @param count        number of consecutive rows to delete; must be &gt; 0
+   * @param deleteIndex data-based index of the first row to delete
+   * @param count       number of consecutive rows to delete; must be &gt; 0
    * @return list of the deleted day-type objects for undo
    * @throws IndexOutOfBoundsException if the requested range is outside the collection
-   * @throws IllegalArgumentException if {@code count} is not positive
+   * @throws IllegalArgumentException  if {@code count} is not positive
    */
   @Override
   public List<Object> deleteRows( int deleteIndex, int count )
@@ -396,7 +396,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
   /**
    * IDataInsertDeleteRows - Checks if the specified rows can be deleted.
    *
-   * @param dataRows  array of data-row indices to check for deletability
+   * @param dataRows array of data-row indices to check for deletability
    * @return {@code null} if all rows are deletable, otherwise a message describing why the
    *         specified rows cannot be deleted
    */

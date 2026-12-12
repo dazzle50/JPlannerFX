@@ -28,13 +28,10 @@ public final class TaskCalculatedValues
 {
   private static final TaskCalculatedValues EMPTY = new TaskCalculatedValues( null, null, null, null ); // unavailable quantities
 
-  private final Double                      m_duration;                                                 // calculated duration in the captured unit, null if
-                                                                                                        // unavailable
+  private final Double                      m_duration;                                                 // calculated duration in the captured unit, null if unavailable
   private final Unit                        m_durationUnit;                                             // unit of calculated duration, null if unavailable
-  private final Double                      m_workMillis;                                               // achieved work in resource-milliseconds, null if
-                                                                                                        // unavailable
-  private final Double                      m_workDays;                                                 // achieved work in equivalent resource-days, null if
-                                                                                                        // unavailable
+  private final Double                      m_workMillis;                                               // achieved work in resource-milliseconds, null if unavailable
+  private final Double                      m_workDays;                                                 // achieved work in equivalent resource-days, null if unavailable
 
   /***************************************** constructor *****************************************/
   public TaskCalculatedValues( Double duration, Unit durationUnit, Double workMillis, Double workDays )

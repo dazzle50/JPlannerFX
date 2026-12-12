@@ -98,7 +98,7 @@ final class AllocationReportData extends TableData
   @Override
   public Object getValue( int dataColumn, int dataRow )
   {
-    // supply headers and read each displayed value directly from the retained allocation store
+    // show the stored bounds and measured credits once per row, including rows spanning calendar breaks
     if ( dataColumn == HEADER )
       return dataRow == HEADER ? null : dataRow + 1;
     if ( dataRow == HEADER )

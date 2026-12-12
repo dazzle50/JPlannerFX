@@ -138,7 +138,7 @@ final class TaskDateCalculation
 
   // captured settings and requests for one physical resource
   private record NamedResource( Resource resource, Calendar calendar, long start, long end, int capacity100,
-      List<NamedAssignment> assignments )
+      List<NamedAssignment> assignments, WorkingGaps gaps )
   {
     /*************************************** productiveEnd ****************************************/
     private long productiveEnd( DateTime normalFinish )
@@ -146,6 +146,55 @@ final class TaskDateCalculation
       // bound possible work by availability and any known normal finish
       return normalFinish == null ? end : Math.min( normalFinish.toSerialMilliseconds(), end );
     }
+  }
+
+  // compiled gap lookup shared by physical resources with the same effective calendar
+  private static final class WorkingGaps
+  {
+    private final Calendar  m_calendar;             // effective calendar throughout this synchronous run
+    private CalendarWindows m_windows;              // compiled only if a row might bridge a gap
+    private long            m_end = Long.MIN_VALUE; // common end of the current batch of gap checks
+    private long            m_workingFrom;          // latest lower bound known to include working time
+    private long            m_closedFrom;           // earliest lower bound known to be wholly closed
+
+    /**************************************** constructor ****************************************/
+    WorkingGaps( Calendar calendar )
+    {
+      // reuse one compiled traversal for the effective calendar
+      m_calendar = calendar;
+    }
+
+    /***************************************** isClosed ******************************************/
+    boolean isClosed( long from, long to )
+    {
+      // for one end, work proven in a window also exists in every wider window
+      if ( to != m_end )
+      {
+        m_end = to;
+        m_workingFrom = Long.MIN_VALUE;
+        m_closedFrom = to;
+      }
+      if ( from <= m_workingFrom )
+        return false;
+      if ( from >= m_closedFrom )
+        return true;
+
+      if ( m_windows == null )
+        m_windows = new CalendarWindows( m_calendar );
+      long working = m_windows.firstWorkingInstant( from, to );
+      if ( working < to )
+      {
+        m_workingFrom = working;
+        return false;
+      }
+      m_closedFrom = from;
+      return true;
+    }
+  }
+
+  // prepared quantity in resource-milliseconds or hundredths of a resource-day
+  private record FixedWorkTarget( long quantity, boolean resourceDays )
+  {
   }
 
   // capacity and current interval for one task-resource pair
@@ -158,9 +207,12 @@ final class TaskDateCalculation
     private long             m_end;                                  // exclusive end of the most recent interval
     private double           m_rowQuantity;                          // occupied quantity in the most recent interval
     private ExactFraction    m_exactAllocation = ExactFraction.ZERO; // current or held grant on the fractional timeline
+    private ExactFraction    m_rowGrant;                             // precise grant in the most recent interval
     private int              m_groupIndex;                           // index of this pair in the task's coordinated requests
-    private double           m_dayRate;                              // equivalent-day weight per millisecond in the most recent interval
+    private int              m_dayWeight;                            // equivalent-day weight in hundredths for the row
+    private int              m_dayMillis;                            // working milliseconds used to accrue day credit in the row
     private boolean          m_held;                                 // most recent interval occupies capacity through rounding
+    private boolean          m_clipped;                              // most recent interval is an isolated final millisecond
     private final WorkTotal  m_credit          = new WorkTotal();    // accumulated credits in the most recent interval
     private TimelineResource m_timelineResource;                     // owning resource on the shared timeline
     private long             m_protectedStart  = Long.MIN_VALUE;     // first productive instant protected during SS activation
@@ -180,8 +232,15 @@ final class TaskDateCalculation
       return m_allocation100 > 0 || !m_exactAllocation.isZero();
     }
 
+    /**************************************** canWorkOn ********************************************/
+    private boolean canWorkOn( DayType day )
+    {
+      // a day target can only use working time that earns equivalent-day credit
+      return day != null && ( !m_task.usesResourceDays() || day.getEquivalentDayHundredths() > 0 );
+    }
+
     /*************************************** recordInterval ***************************************/
-    private void recordInterval( AllocationStore.Builder builder, Resource resource, long start, long end,
+    private void recordInterval( AllocationStore.Builder builder, NamedResource resource, long start, long end,
         double productiveMillis, DayType day, boolean held )
     {
       // extend unchanged usage across incidental boundaries and isolate clipped or non-productive usage
@@ -193,7 +252,7 @@ final class TaskDateCalculation
     }
 
     /**************************************** recordCredit ****************************************/
-    private void recordCredit( AllocationStore.Builder builder, Resource resource, long start, long end,
+    private void recordCredit( AllocationStore.Builder builder, NamedResource resource, long start, long end,
         double workMillis, double workDays, DayType day, boolean held, boolean clipped )
     {
       // convert named-resource quantities after calculating work in hundredths
@@ -201,13 +260,17 @@ final class TaskDateCalculation
     }
 
     /**************************************** recordCredit ****************************************/
-    private void recordCredit( AllocationStore.Builder builder, Resource resource, long start, long end,
+    private void recordCredit( AllocationStore.Builder builder, NamedResource resource, long start, long end,
         double workMillis, double workDays, DayType day, boolean held, boolean clipped, double quantity )
     {
-      // keep clipped work separate from ordinary usage with the same allocation and day rate
-      double rate = held ? 0.0 : day.getEquivalentDayHundredths() / 100.0 / day.getWorkingMillis();
-      if ( m_row >= 0 && m_end == start && m_rowQuantity == quantity && m_dayRate == rate && m_held == held
-          && !clipped )
+      // extend only like measurements, keeping clipped work isolated on both sides
+      int weight = held ? 0 : day.getEquivalentDayHundredths();
+      int dayMillis = day.getWorkingMillis();
+      WorkingGaps gaps = resource.gaps();
+      if ( m_row >= 0 && m_rowQuantity == quantity && m_held == held && !m_clipped && !clipped
+          && (long) m_dayWeight * dayMillis == (long) weight * m_dayMillis
+          && ( gaps == null || m_exactAllocation.hasSameValue( m_rowGrant ) )
+          && ( m_end == start || gaps != null && m_end < start && gaps.isClosed( m_end, start ) ) )
       {
         m_credit.add( workMillis, workDays );
         builder.updateProgress( m_row, end, m_credit.m_millis, m_credit.m_days );
@@ -215,10 +278,13 @@ final class TaskDateCalculation
       else
       {
         m_credit.reset( workMillis, workDays );
-        m_row = builder.addInterval( m_task.m_task, resource, start, end, quantity, workMillis, workDays );
+        m_row = builder.addInterval( m_task.m_task, resource.resource(), start, end, quantity, workMillis, workDays );
         m_rowQuantity = quantity;
-        m_dayRate = rate;
+        m_rowGrant = m_exactAllocation;
+        m_dayWeight = weight;
+        m_dayMillis = dayMillis;
         m_held = held;
+        m_clipped = clipped;
       }
       m_end = end;
     }
@@ -403,7 +469,8 @@ final class TaskDateCalculation
       for ( NamedAssignment assignment : m_working )
         if ( assignment.m_protectedStart != instant )
         {
-          assignment.m_allocation100 = m_workingDay == null ? 0 : Math.min( remaining, assignment.m_cap100 );
+          assignment.m_allocation100 = assignment.canWorkOn( m_workingDay ) ? Math.min( remaining, assignment.m_cap100 )
+              : 0;
           remaining -= assignment.m_allocation100;
         }
     }
@@ -582,7 +649,7 @@ final class TaskDateCalculation
       // positive ASAP work joins contention before its start can be validated
       if ( provisional )
         m_provisionalStarts.add( state );
-      if ( state.m_workTargetMillis > 0 )
+      if ( state.hasPositiveWorkTarget() )
       {
         if ( state.m_timelineAssignments == null )
         {
@@ -594,10 +661,10 @@ final class TaskDateCalculation
           return;
         }
 
-        if ( m_needsCoordinatedAllocation )
-          state.m_exactWorkTarget = new IntervalProgress.ExactWorkTarget( state.m_workTargetMillis );
+        if ( m_needsCoordinatedAllocation || state.usesResourceDays() )
+          state.m_exactWorkTarget = new IntervalProgress.ExactWorkTarget( state.m_fixedWork.quantity() );
         else
-          state.m_workTarget = new IntervalProgress.WorkTarget( state.m_workTargetMillis );
+          state.m_workTarget = new IntervalProgress.WorkTarget( state.m_fixedWork.quantity() );
         if ( state.m_enteredStart != null )
           confirmStart( state, state.m_enteredStart, provisional );
         startWork( state );
@@ -854,9 +921,17 @@ final class TaskDateCalculation
                 state.m_intervalRate100 += assignment.m_allocation100;
               else
               {
-                state.m_exactRate.reserveWork( assignment.m_exactAllocation,
-                    TaskDateCalculation.this::reserveIntervalWork );
-                state.m_exactRate = state.m_exactRate.add( assignment.m_exactAllocation );
+                ExactFraction rate = m_needsCoordinatedAllocation ? assignment.m_exactAllocation
+                    : ExactFraction.of( assignment.m_allocation100, 100 );
+                if ( state.usesResourceDays() )
+                {
+                  // express the grant in hundredths of a resource-day per working millisecond
+                  DayType day = resource.m_workingDay;
+                  rate.reserveWork( ExactFraction.ONE, TaskDateCalculation.this::reserveIntervalWork );
+                  rate = rate.multiply( day.getEquivalentDayHundredths() ).divide( day.getWorkingMillis() );
+                }
+                state.m_exactRate.reserveWork( rate, TaskDateCalculation.this::reserveIntervalWork );
+                state.m_exactRate = state.m_exactRate.add( rate );
               }
             }
 
@@ -892,8 +967,7 @@ final class TaskDateCalculation
               rows += assignment.m_task.isClippedFinish( end ) && end - start > 1 ? 2 : 1;
         }
       reserveIntervalWork( rows );
-      if ( m_needsCoordinatedAllocation )
-        prepareExactInterval( start, end );
+      prepareExactInterval( start, end );
 
       // advance the target once, then use the same final productive fraction on every assignment
       for ( TaskState state : m_workingTargets )
@@ -924,7 +998,7 @@ final class TaskDateCalculation
         DayType day = resource.m_workingDay;
         if ( day == null )
           continue;
-        Resource physical = resource.m_resource.resource();
+        NamedResource physical = resource.m_resource;
         for ( NamedAssignment assignment : resource.m_held )
           if ( m_needsCoordinatedAllocation )
             recordExactCredit( assignment, physical, day, start, end, 0.0, true, false );
@@ -939,13 +1013,16 @@ final class TaskDateCalculation
           TaskState state = assignment.m_task;
           if ( m_needsCoordinatedAllocation )
             recordExactWork( assignment, physical, day, start, end );
-          else if ( state.m_workTarget != null && state.m_finalWorkFraction != null )
-            creditFixedWork( assignment, physical, day, start, end );
           else if ( state.isClippedFinish( end ) )
           {
-            if ( start < end - 1 )
-              assignment.recordInterval( m_builder, physical, start, end - 1, end - 1 - start, day, false );
-            assignment.recordInterval( m_builder, physical, end - 1, end, state.m_finishFraction, day, false );
+            if ( state.hasWorkClock() )
+              creditFixedWork( assignment, physical, day, start, end );
+            else
+            {
+              if ( start < end - 1 )
+                assignment.recordInterval( m_builder, physical, start, end - 1, end - 1 - start, day, false );
+              assignment.recordInterval( m_builder, physical, end - 1, end, state.m_finishFraction, day, false );
+            }
           }
           else
             assignment.recordInterval( m_builder, physical, start, end, end - start, day, false );
@@ -957,30 +1034,46 @@ final class TaskDateCalculation
     private void prepareExactInterval( long start, long end )
     {
       // charge every clock and resource credit before publishing any work from this interval
+      boolean clippedExactWork = false;
       for ( TaskState state : m_workingTargets )
-        state.m_exactUpdate = state.m_exactWorkTarget.prepareInterval( end - start, state.m_exactRate,
-            state.isClippedFinish( end ), TaskDateCalculation.this::reserveIntervalWork );
+        if ( state.m_exactWorkTarget != null )
+        {
+          boolean clipped = state.isClippedFinish( end );
+          state.m_exactUpdate = state.m_exactWorkTarget.prepareInterval( end - start, state.m_exactRate, clipped,
+              TaskDateCalculation.this::reserveIntervalWork );
+          clippedExactWork |= clipped;
+        }
+
+      if ( !m_needsCoordinatedAllocation && !clippedExactWork )
+        return;
 
       for ( var resource : m_active )
         if ( resource.m_workingDay != null )
         {
-          for ( NamedAssignment assignment : resource.m_held )
-            assignment.m_exactAllocation.reserveWork( ExactFraction.ONE,
-                TaskDateCalculation.this::reserveIntervalWork );
+          if ( m_needsCoordinatedAllocation )
+            for ( NamedAssignment assignment : resource.m_held )
+              assignment.m_exactAllocation.reserveWork( ExactFraction.ONE,
+                  TaskDateCalculation.this::reserveIntervalWork );
           for ( NamedAssignment assignment : resource.m_working )
             if ( assignment.hasGrant() )
             {
               TaskState state = assignment.m_task;
-              ExactFraction fraction = state.m_exactWorkTarget != null && state.isClippedFinish( end )
-                  ? state.m_exactUpdate.finalFraction()
-                  : ExactFraction.ONE;
-              assignment.m_exactAllocation.reserveWork( fraction, TaskDateCalculation.this::reserveIntervalWork );
+              boolean clipped = state.m_exactWorkTarget != null && state.isClippedFinish( end );
+              if ( m_needsCoordinatedAllocation )
+              {
+                ExactFraction fraction = clipped ? state.m_exactUpdate.finalFraction() : ExactFraction.ONE;
+                assignment.m_exactAllocation.reserveWork( fraction, TaskDateCalculation.this::reserveIntervalWork );
+              }
+              else if ( clipped )
+                state.m_exactUpdate.finalFraction().reserveWork( ExactFraction.ONE,
+                    TaskDateCalculation.this::reserveIntervalWork );
             }
         }
     }
 
     /**************************************** recordExactWork *************************************/
-    private void recordExactWork( NamedAssignment assignment, Resource resource, DayType day, long start, long end )
+    private void recordExactWork( NamedAssignment assignment, NamedResource resource, DayType day, long start,
+        long end )
     {
       // record the productive whole milliseconds and isolate a clipped last millisecond
       TaskState state = assignment.m_task;
@@ -999,8 +1092,8 @@ final class TaskDateCalculation
     }
 
     /*************************************** recordExactCredit ************************************/
-    private void recordExactCredit( NamedAssignment assignment, Resource resource, DayType day, long start, long end,
-        double work, boolean held, boolean clipped )
+    private void recordExactCredit( NamedAssignment assignment, NamedResource resource, DayType day, long start,
+        long end, double work, boolean held, boolean clipped )
     {
       // convert measured work and the physical grant to the existing allocation-store quantities
       double workDays = work / day.getWorkingMillis() * ( day.getEquivalentDayHundredths() / 100.0 );
@@ -1009,14 +1102,19 @@ final class TaskDateCalculation
     }
 
     /**************************************** creditFixedWork *************************************/
-    private void creditFixedWork( NamedAssignment assignment, Resource resource, DayType day, long start, long end )
+    private void creditFixedWork( NamedAssignment assignment, NamedResource resource, DayType day, long start,
+        long end )
     {
       // isolate the final credit and convert it using this resource's own day weight
       long lastMillis = end - 1;
       if ( start < lastMillis )
         assignment.recordInterval( m_builder, resource, start, lastMillis, lastMillis - start, day, false );
 
-      double workMillis = assignment.m_task.m_finalWorkFraction.credit( assignment.m_allocation100 );
+      TaskState state = assignment.m_task;
+      double workMillis = state.m_exactWorkTarget == null
+          ? state.m_finalWorkFraction.credit( assignment.m_allocation100 )
+          : state.m_exactUpdate.finalFraction().multiply( ExactFraction.of( assignment.m_allocation100, 100 ) )
+              .doubleValue();
       double workDays = workMillis / day.getWorkingMillis() * ( day.getEquivalentDayHundredths() / 100.0 );
       assignment.recordCredit( m_builder, resource, lastMillis, end, workMillis, workDays, day, false, true );
     }
@@ -1050,7 +1148,7 @@ final class TaskDateCalculation
           calculateTaskStart( state, m_limit );
         String missing = "start was not reached";
         if ( state.m_startValidated )
-          missing = state.m_workTargetMillis > 0 ? "work target was not reached" : "finish was not reached";
+          missing = state.hasPositiveWorkTarget() ? "work target was not reached" : "finish was not reached";
         long expired = lastAvailabilityEnd( state, instant );
         String reason;
         if ( expired != Long.MIN_VALUE )
@@ -1153,46 +1251,46 @@ final class TaskDateCalculation
   // dependency links, captured inputs and staged timing for one task in this invocation
   private static class TaskState
   {
-    private final Task                       m_task;                                  // original task identity
-    private final int                        m_taskNumber;                            // task number captured for this run
-    private final int                        m_priority;                              // priority captured for this run
-    private Dependency[]                     m_predecessors;                          // captured predecessor links in input order
-    private int                              m_incoming;                              // predecessors still awaiting graph processing
-    private ArrayList<TaskState>             m_successors;                            // tasks released by graph processing
-    private TimeSpan                         m_duration;                              // validated target for a duration task
-    private DateTime                         m_candidateStart;                        // earliest start after validated shared-timeline bounds
-    private TimeSpan                         m_rounding;                              // validated optional end rounding
-    private DateTime                         m_enteredStart;                          // fixed start, or null for ASAP
-    private DateTime                         m_enteredFinish;                         // fixed normal finish, or null for duration tasks
-    private DateTime                         m_deadline;                              // warning deadline captured for quantity staging
-    private GroupAssignmentAllocator         m_groupAllocator;                        // coordinates multiple requests from one task
-    private int                              m_resourceSearches;                      // task-resource pairs with positive requests
-    private int                              m_measuredResources;                     // assigned resource windows fully covered by the attempt
-    private boolean                          m_hasAllocationRows;                     // measured allocation rows available for the task
-    private DateTime                         m_workEnd;                               // normal finish or horizon known to precede it
-    private double                           m_finishFraction   = 1.0;                // productive fraction of the final represented millisecond
-    private boolean                          m_startValidated;                        // start satisfies this task's supported dependency bounds
-    private boolean                          m_startIndependent;                      // start can be validated without resource allocation
-    private boolean                          m_earlyStart;                            // start must be validated before the shared timeline runs
-    private boolean                          m_earlyFinish;                           // finish must also be validated before the shared timeline runs
-    private List<Dependency>                 m_resourceLeads;                         // leads that need allocation-dependent predecessor dates
-    private boolean                          m_pendingResourceLead;                   // fallback blocked this task before trying its lead
-    private long                             m_durationMillis;                        // working-millisecond target, or -1 for another duration basis
-    private TaskTiming                       m_timing;                                // staged dates, never applied by date calculation
-    private TaskFailure                      m_failure;                               // expected calculation failure or unavailable required bound
-    private long                             m_workTargetMillis = -1;                 // fixed work in resource-milliseconds, or -1 for other types
-    private IntervalProgress.WorkTarget      m_workTarget;                            // outstanding work on the hundredths timeline
-    private IntervalProgress.ExactWorkTarget m_exactWorkTarget;                       // outstanding work on the fractional timeline
-    private IntervalProgress.ExactWorkUpdate m_exactUpdate;                           // admitted clock update and final productive fraction
-    private ExactFraction                    m_exactRate        = ExactFraction.ZERO; // combined rate for a fractional interval
-    private long                             m_protectedGrant   = Long.MIN_VALUE;     // instant the complete grant establishes a start
-    private long                             m_intervalRate100;                       // combined allocation in hundredths for this interval
-    private long                             m_completion;                            // predicted fixed-work finish, or Long.MAX_VALUE if none
-    private boolean                          m_fractionalCompletion;                  // predicted finish has a partly productive millisecond
-    private IntervalProgress.WorkFraction    m_finalWorkFraction;                     // committed fraction for the last millisecond
-    private List<NamedAssignment>            m_timelineAssignments;                   // physical pairs on either coordinated allocation path
-    private List<TaskState>                  m_startSuccessors;                       // successors waiting for this task's validated start
-    private List<TaskState>                  m_finishSuccessors;                      // successors waiting for this task's validated rounded finish
+    private final Task                       m_task;                                // original task identity
+    private final int                        m_taskNumber;                          // task number captured for this run
+    private final int                        m_priority;                            // priority captured for this run
+    private Dependency[]                     m_predecessors;                        // captured predecessor links in input order
+    private int                              m_incoming;                            // predecessors still awaiting graph processing
+    private ArrayList<TaskState>             m_successors;                          // tasks released by graph processing
+    private TimeSpan                         m_duration;                            // validated target for a duration task
+    private DateTime                         m_candidateStart;                      // earliest start after validated shared-timeline bounds
+    private TimeSpan                         m_rounding;                            // validated optional end rounding
+    private DateTime                         m_enteredStart;                        // fixed start, or null for ASAP
+    private DateTime                         m_enteredFinish;                       // fixed normal finish, or null for duration tasks
+    private DateTime                         m_deadline;                            // warning deadline captured for quantity staging
+    private GroupAssignmentAllocator         m_groupAllocator;                      // coordinates multiple requests from one task
+    private int                              m_resourceSearches;                    // task-resource pairs with positive requests
+    private int                              m_measuredResources;                   // assigned resource windows fully covered by the attempt
+    private boolean                          m_hasAllocationRows;                   // measured allocation rows available for the task
+    private DateTime                         m_workEnd;                             // normal finish or horizon known to precede it
+    private double                           m_finishFraction = 1.0;                // productive fraction of the final represented millisecond
+    private boolean                          m_startValidated;                      // start satisfies this task's supported dependency bounds
+    private boolean                          m_startIndependent;                    // start can be validated without resource allocation
+    private boolean                          m_earlyStart;                          // start must be validated before the shared timeline runs
+    private boolean                          m_earlyFinish;                         // finish must also be validated before the shared timeline runs
+    private List<Dependency>                 m_resourceLeads;                       // leads that need allocation-dependent predecessor dates
+    private boolean                          m_pendingResourceLead;                 // fallback blocked this task before trying its lead
+    private long                             m_durationMillis;                      // working-millisecond target, or -1 for another duration basis
+    private TaskTiming                       m_timing;                              // staged dates, never applied by date calculation
+    private TaskFailure                      m_failure;                             // expected calculation failure or unavailable required bound
+    private FixedWorkTarget                  m_fixedWork;                           // prepared target, or null for other task types
+    private IntervalProgress.WorkTarget      m_workTarget;                          // outstanding work on the hundredths timeline
+    private IntervalProgress.ExactWorkTarget m_exactWorkTarget;                     // outstanding work on the fractional timeline
+    private IntervalProgress.ExactWorkUpdate m_exactUpdate;                         // admitted clock update and final productive fraction
+    private ExactFraction                    m_exactRate      = ExactFraction.ZERO; // combined rate for a fractional interval
+    private long                             m_protectedGrant = Long.MIN_VALUE;     // instant the complete grant establishes a start
+    private long                             m_intervalRate100;                     // combined allocation in hundredths for this interval
+    private long                             m_completion;                          // predicted fixed-work finish, or Long.MAX_VALUE if none
+    private boolean                          m_fractionalCompletion;                // predicted finish has a partly productive millisecond
+    private IntervalProgress.WorkFraction    m_finalWorkFraction;                   // committed fraction for the last millisecond
+    private List<NamedAssignment>            m_timelineAssignments;                 // physical pairs on either coordinated allocation path
+    private List<TaskState>                  m_startSuccessors;                     // successors waiting for this task's validated start
+    private List<TaskState>                  m_finishSuccessors;                    // successors waiting for this task's validated rounded finish
 
     /*************************************** constructor *****************************************/
     private TaskState( Task task, int index )
@@ -1223,7 +1321,7 @@ final class TaskDateCalculation
       m_earlyFinish = source.m_earlyFinish;
       m_resourceLeads = source.m_resourceLeads;
       m_durationMillis = source.m_durationMillis;
-      m_workTargetMillis = source.m_workTargetMillis;
+      m_fixedWork = source.m_fixedWork;
       if ( m_resourceSearches > 0 )
         m_timelineAssignments = new ArrayList<>( m_resourceSearches );
     }
@@ -1232,7 +1330,21 @@ final class TaskDateCalculation
     private Unit getCalculatedDurationUnit()
     {
       // measure fixed periods and fixed work in equivalent days and duration tasks in their target unit
-      return m_workTargetMillis >= 0 || m_enteredFinish != null ? Unit.DAYS : m_duration.getUnit();
+      return m_fixedWork != null || m_enteredFinish != null ? Unit.DAYS : m_duration.getUnit();
+    }
+
+    /************************************ hasPositiveWorkTarget ***********************************/
+    private boolean hasPositiveWorkTarget()
+    {
+      // only positive fixed work depends on resource allocation for completion
+      return m_fixedWork != null && m_fixedWork.quantity() > 0;
+    }
+
+    /*************************************** usesResourceDays *************************************/
+    private boolean usesResourceDays()
+    {
+      // determine whether the resource's equivalent-day weight governs progress
+      return m_fixedWork != null && m_fixedWork.resourceDays();
     }
 
     /**************************************** hasWorkClock *****************************************/
@@ -1282,19 +1394,26 @@ final class TaskDateCalculation
   TaskDateCalculation( Plan plan, boolean countCalendarWork, boolean measureAssignedWork )
   {
     // prepare a flat-plan calculation with optional assignment measurement
-    this( plan, countCalendarWork, measureAssignedWork, false );
+    this( plan, countCalendarWork, measureAssignedWork, false, true );
   }
 
   /******************************************* forPlan *******************************************/
   static TaskDateCalculation forPlan( Plan plan, boolean countCalendarWork )
   {
     // prepare a full plan attempt with allocation measurement and summary roll-ups
-    return new TaskDateCalculation( plan, countCalendarWork, true, true );
+    return forPlan( plan, countCalendarWork, true );
+  }
+
+  /******************************************* forPlan *******************************************/
+  static TaskDateCalculation forPlan( Plan plan, boolean countCalendarWork, boolean compactAllocations )
+  {
+    // allow regression comparisons with the continuous-row recorder through the same scheduling paths
+    return new TaskDateCalculation( plan, countCalendarWork, true, true, compactAllocations );
   }
 
   /***************************************** constructor *****************************************/
   private TaskDateCalculation( Plan plan, boolean countCalendarWork, boolean measureAssignedWork,
-      boolean includeSummaries )
+      boolean includeSummaries, boolean compactAllocations )
   {
     // prepare private working data without changing inputs or retained calculated results
     m_countCalendarWork = countCalendarWork;
@@ -1342,6 +1461,7 @@ final class TaskDateCalculation
 
     // capture supported inputs and count bounded calendar searches
     var namedResources = new IdentityHashMap<Resource, NamedResource>();
+    var workingGaps = compactAllocations ? new IdentityHashMap<Calendar, WorkingGaps>() : null;
     Set<Calendar> validatedCalendars = Collections.newSetFromMap( new IdentityHashMap<>() );
     validatedCalendars.add( calendar );
     long calendarWork = (long) calendar.getNormals().size() + calendar.getExceptions().size();
@@ -1398,7 +1518,7 @@ final class TaskDateCalculation
             for ( Resource resource : matches )
             {
               NamedResource named = namedResources.computeIfAbsent( resource,
-                  match -> prepareResource( plan, match, assignment.tag() ) );
+                  match -> prepareResource( plan, match, assignment.tag(), workingGaps ) );
               int cap = independent && !allAvailable ? (int) Math.min( named.capacity100(), maximum10000 / 100 )
                   : named.capacity100();
               if ( cap > 0 && ( allAvailable || maximum10000 > 0 ) )
@@ -1529,7 +1649,7 @@ final class TaskDateCalculation
         pairs.add( pair );
       }
       m_namedResources.add( new NamedResource( prepared.resource(), prepared.calendar(), prepared.start(),
-          prepared.end(), prepared.capacity100(), pairs ) );
+          prepared.end(), prepared.capacity100(), pairs, prepared.gaps() ) );
     }
   }
 
@@ -1748,7 +1868,13 @@ final class TaskDateCalculation
       TimeSpan work = TimeSpan.parse( task.getValue( Task.FIELD.Work.ordinal() ) );
       if ( work == null )
         throw new IllegalArgumentException( "Work is required" );
-      state.m_workTargetMillis = IntervalProgress.toTargetMillis( work );
+      state.m_fixedWork = switch ( work.getUnit() )
+      {
+        case SECONDS, MINUTES, HOURS -> new FixedWorkTarget( IntervalProgress.toTargetMillis( work ), false );
+        case DAYS -> new FixedWorkTarget( work.getQuantity(), true );
+        default -> throw new IllegalArgumentException(
+            "Work target must use seconds, minutes, hours or equivalent resource-days" );
+      };
     }
     else if ( type != TaskType.FIXED_PERIOD )
     {
@@ -1795,7 +1921,8 @@ final class TaskDateCalculation
   }
 
   /*************************************** prepareResource ***************************************/
-  private static NamedResource prepareResource( Plan plan, Resource resource, String tag )
+  private static NamedResource prepareResource( Plan plan, Resource resource, String tag,
+      IdentityHashMap<Calendar, WorkingGaps> workingGaps )
   {
     // capture this resource's availability, effective calendar and physical capacity once
     long start = resource.getStart().toSerialMilliseconds();
@@ -1807,7 +1934,8 @@ final class TaskDateCalculation
     Calendar calendar = resource.getCalendar();
     if ( calendar == null )
       calendar = plan.getDefaultCalendar();
-    return new NamedResource( resource, calendar, start, end, available, new ArrayList<>() );
+    var gaps = workingGaps == null ? null : workingGaps.computeIfAbsent( calendar, WorkingGaps::new );
+    return new NamedResource( resource, calendar, start, end, available, new ArrayList<>(), gaps );
   }
 
   /************************************* prepareDependencies *************************************/
@@ -1839,7 +1967,7 @@ final class TaskDateCalculation
     // classify boundaries in dependency order, then mark only the inputs needed by leads
     for ( TaskState state : m_orderedTasks )
     {
-      state.m_startIndependent = state.m_workTargetMillis <= 0 || state.m_enteredStart != null;
+      state.m_startIndependent = !state.hasPositiveWorkTarget() || state.m_enteredStart != null;
       if ( state.m_predecessors == null )
         continue;
       for ( Dependency dependency : state.m_predecessors )
@@ -1878,7 +2006,7 @@ final class TaskDateCalculation
   private static boolean isIndependentBoundary( TaskState state, DependencyType type )
   {
     // positive fixed work requires allocation to finish even if its start is independently known
-    return state.m_startIndependent && ( type == DependencyType.SS || state.m_workTargetMillis <= 0 );
+    return state.m_startIndependent && ( type == DependencyType.SS || !state.hasPositiveWorkTarget() );
   }
 
   /************************************* requireEarlyBoundary ************************************/
@@ -2416,7 +2544,7 @@ final class TaskDateCalculation
 
       if ( !resource.m_exactRemaining.isZero() )
         for ( NamedAssignment assignment : resource.m_working )
-          if ( assignment.m_task.m_protectedGrant != instant )
+          if ( assignment.m_task.m_protectedGrant != instant && assignment.canWorkOn( resource.m_workingDay ) )
             eligible.add( assignment.m_task );
     }
 
@@ -2431,7 +2559,7 @@ final class TaskDateCalculation
       {
         TimelineResource resource = assignment.m_timelineResource;
         ExactFraction capacity = ExactFraction.ZERO;
-        if ( resource.m_working.contains( assignment ) )
+        if ( assignment.canWorkOn( resource.m_workingDay ) && resource.m_working.contains( assignment ) )
         {
           capacity = resource.m_exactRemaining;
           if ( allocator == null )
@@ -2483,8 +2611,8 @@ final class TaskDateCalculation
     double workMillis = held ? 0.0
         : clipped ? productiveMillis * quantity : allocation.multiply( end - start ).doubleValue();
     double workDays = workMillis / day.getWorkingMillis() * ( day.getEquivalentDayHundredths() / 100.0 );
-    assignment.recordCredit( builder, resource.m_resource.resource(), start, end, workMillis, workDays, day, held,
-        clipped, quantity );
+    assignment.recordCredit( builder, resource.m_resource, start, end, workMillis, workDays, day, held, clipped,
+        quantity );
   }
 
   /************************************* createAllocationBuilder *********************************/
@@ -2630,7 +2758,7 @@ final class TaskDateCalculation
 
         // record only occupied working time; a rounding hold carries no work credit
         for ( NamedAssignment assignment : held )
-          assignment.recordInterval( builder, resource.resource(), start, end, 0.0, day, true );
+          assignment.recordInterval( builder, resource, start, end, 0.0, day, true );
         for ( NamedAssignment assignment : working )
         {
           // later ranked tasks also have zero allocation once the remaining capacity is spent
@@ -2641,13 +2769,11 @@ final class TaskDateCalculation
           {
             long finalMillis = end - 1;
             if ( start < finalMillis )
-              assignment.recordInterval( builder, resource.resource(), start, finalMillis, finalMillis - start, day,
-                  false );
-            assignment.recordInterval( builder, resource.resource(), finalMillis, end, state.m_finishFraction, day,
-                false );
+              assignment.recordInterval( builder, resource, start, finalMillis, finalMillis - start, day, false );
+            assignment.recordInterval( builder, resource, finalMillis, end, state.m_finishFraction, day, false );
           }
           else
-            assignment.recordInterval( builder, resource.resource(), start, end, end - start, day, false );
+            assignment.recordInterval( builder, resource, start, end, end - start, day, false );
         }
       }
       first = dayEnd;
@@ -2855,7 +2981,7 @@ final class TaskDateCalculation
     // retain normal completion independently from the later rounding phase
     if ( state.m_enteredFinish != null )
       return state.m_enteredFinish;
-    if ( state.m_workTargetMillis == 0 )
+    if ( state.m_fixedWork != null && !state.hasPositiveWorkTarget() )
       return start;
 
     DateTime candidateFinish;

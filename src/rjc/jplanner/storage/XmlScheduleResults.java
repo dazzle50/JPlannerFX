@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.IdentityHashMap;
+import java.util.regex.Pattern;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -47,8 +48,9 @@ import rjc.table.data.types.DateTime;
 
 final class XmlScheduleResults
 {
-  private static final String EMPTY_VERSION    = "1"; // results with an empty allocation store
-  private static final String MEASURED_VERSION = "2"; // results including measured allocation intervals
+  private static final String  RESULTS_VERSION = "3";                                                                  // calendar-backed allocation bounds
+  private static final Pattern RESULT_DECIMAL  = Pattern.compile( "([+-]?[0-9]+(?:\\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?" ); // stored
+                                                                                                                       // quantities and credits
 
   /***************************************** constructor *****************************************/
   private XmlScheduleResults()
@@ -69,13 +71,12 @@ final class XmlScheduleResults
     }
 
     xml.startElement( XmlLabels.XML_SCHEDULE_RESULTS );
-    xml.attribute( XmlLabels.XML_VERSION, allocations.size() == 0 ? EMPTY_VERSION : MEASURED_VERSION );
+    xml.attribute( XmlLabels.XML_VERSION, RESULTS_VERSION );
     xml.attribute( XmlLabels.XML_OUTCOME, plan.getScheduleOutcome().name() );
     boolean stale = plan.isScheduleOutOfDate();
     xml.attribute( XmlLabels.XML_OUT_OF_DATE, stale );
     optionalAttribute( xml, XmlLabels.XML_REASON, plan.getScheduleReason() );
-    if ( allocations.size() == 0 && plan.hasAllocationResults() )
-      xml.attribute( XmlLabels.XML_ALLOCATIONS_MEASURED, true );
+    xml.attribute( XmlLabels.XML_ALLOCATIONS_MEASURED, plan.hasAllocationResults() );
     boolean complete = plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE && !stale;
     boolean emptyProject = complete && plan.getTasks().getNotNullCount() == 0;
     for ( int row = 0; row < plan.getTasks().size(); row++ )
@@ -116,7 +117,7 @@ final class XmlScheduleResults
   private static void writeAllocations( Plan plan, XmlWriter xml, AllocationStore allocations, TaskHierarchy hierarchy )
       throws IOException
   {
-    // map captured identities to the current file's task and resource ids, including after reordering
+    // write the seven stored fields with participant identities mapped to the current file's ids
     var taskIds = new IdentityHashMap<Task, Integer>();
     for ( int id = 1; id < plan.getTasks().size(); id++ )
       if ( !plan.getTask( id ).isBlank() )
@@ -196,13 +197,12 @@ final class XmlScheduleResults
     if ( plan.getTasks().isEmpty() )
       throw new IOException( "Schedule results must follow task data" );
     var hierarchy = plan.getTasks().buildHierarchy();
-    String version = attribute( xml, XmlLabels.XML_VERSION );
-    boolean measured = MEASURED_VERSION.equals( version );
-    if ( !measured && !EMPTY_VERSION.equals( version ) )
+    if ( !RESULTS_VERSION.equals( attribute( xml, XmlLabels.XML_VERSION ) ) )
       throw new IOException( "Unsupported schedule results version" );
-    String measuredEmpty = attribute( xml, XmlLabels.XML_ALLOCATIONS_MEASURED );
-    if ( measuredEmpty != null && ( measured || !"true".equals( measuredEmpty ) ) )
-      throw new IOException( "Invalid empty allocation result marker" );
+    String measurement = attribute( xml, XmlLabels.XML_ALLOCATIONS_MEASURED );
+    if ( !( "true".equals( measurement ) || "false".equals( measurement ) ) )
+      throw new IOException( "Invalid allocation measurement status" );
+    boolean measured = Boolean.parseBoolean( measurement );
     var outcome = ScheduleOutcome.valueOf( attribute( xml, XmlLabels.XML_OUTCOME ) );
     String freshness = attribute( xml, XmlLabels.XML_OUT_OF_DATE );
     if ( !( "true".equals( freshness ) || "false".equals( freshness ) ) )
@@ -217,8 +217,11 @@ final class XmlScheduleResults
     while ( xml.nextTag() == XMLStreamConstants.START_ELEMENT )
     {
       String element = xml.getLocalName();
-      if ( measured && XmlLabels.XML_ALLOCATION.equals( element ) )
+      if ( XmlLabels.XML_ALLOCATION.equals( element ) )
       {
+        if ( !measured )
+          throw new IOException( "Allocation rows require measured results" );
+
         if ( allocations == null )
         {
           if ( plan.getResources().isEmpty() )
@@ -256,7 +259,7 @@ final class XmlScheduleResults
     // restore cached results without rerunning admission against possibly edited inputs
     if ( allocations != null )
       plan.setAllocations( allocations.build() );
-    else if ( measuredEmpty != null )
+    else if ( measured )
       plan.setAllocations( AllocationStore.empty() );
     plan.setScheduleOutcome( outcome, reason );
     if ( stale )
@@ -267,7 +270,10 @@ final class XmlScheduleResults
   private static void readAllocation( Plan plan, XMLStreamReader xml, AllocationStore.Builder allocations,
       TaskHierarchy hierarchy ) throws IOException, XMLStreamException
   {
-    // bind saved ids to the plan's live objects and retain exact interval endpoints and credits
+    // bind saved ids directly and retain endpoints and credits without applying a calendar
+    if ( xml.getAttributeCount() != 7 )
+      throw new IOException( "Allocation row requires seven attributes" );
+
     int task = Integer.parseInt( attribute( xml, XmlLabels.XML_TASK_ID ) );
     int resource = Integer.parseInt( attribute( xml, XmlLabels.XML_RESOURCE_ID ) );
     if ( task <= 0 || task >= plan.getTasks().size() || plan.getTask( task ).isBlank() )
@@ -280,13 +286,38 @@ final class XmlScheduleResults
 
     long start = Long.parseLong( attribute( xml, XmlLabels.XML_START_MILLIS ) );
     long end = Long.parseLong( attribute( xml, XmlLabels.XML_END_MILLIS ) );
-    double quantity = Double.parseDouble( attribute( xml, XmlLabels.XML_QUANTITY ) );
-    double workMillis = Double.parseDouble( attribute( xml, XmlLabels.XML_WORK_MILLIS ) );
-    double workDays = Double.parseDouble( attribute( xml, XmlLabels.XML_WORK_DAYS ) );
+    double quantity = allocationDecimal( xml, XmlLabels.XML_QUANTITY );
+    double workMillis = allocationDecimal( xml, XmlLabels.XML_WORK_MILLIS );
+    double workDays = allocationDecimal( xml, XmlLabels.XML_WORK_DAYS );
     allocations.addInterval( plan.getTask( task ), plan.getResource( resource ), start, end, quantity, workMillis,
         workDays );
     if ( xml.nextTag() != XMLStreamConstants.END_ELEMENT )
       throw new IOException( "Allocation must have no nested elements" );
+  }
+
+  /*************************************** allocationDecimal *************************************/
+  private static double allocationDecimal( XMLStreamReader xml, String name ) throws IOException
+  {
+    // each measured row requires both credits and its quantity
+    String text = attribute( xml, name );
+    if ( text == null )
+      throw new IOException( "Missing allocation " + name );
+    return decimal( text, "allocation " + name );
+  }
+
+  /******************************************* decimal *******************************************/
+  private static double decimal( String text, String field ) throws IOException
+  {
+    // require a finite decimal and reject underflow that would silently change a measured quantity to zero
+    var number = RESULT_DECIMAL.matcher( text );
+    if ( !number.matches() )
+      throw new IOException( "Invalid " + field );
+
+    double value = Double.parseDouble( text );
+    if ( !Double.isFinite( value )
+        || value == 0.0 && number.group( 1 ).chars().anyMatch( digit -> digit >= '1' && digit <= '9' ) )
+      throw new IOException( "Invalid " + field );
+    return value;
   }
 
   /******************************************* readTask ******************************************/
@@ -331,7 +362,8 @@ final class XmlScheduleResults
       TimeSpan target = (TimeSpan) task.getValue( Task.FIELD.Work.ordinal() );
       if ( target == null )
         throw new IOException( "Missing work target for scheduled task " + row );
-      if ( target.getUnit() != Unit.SECONDS && target.getUnit() != Unit.MINUTES && target.getUnit() != Unit.HOURS )
+      if ( target.getUnit() != Unit.SECONDS && target.getUnit() != Unit.MINUTES && target.getUnit() != Unit.HOURS
+          && target.getUnit() != Unit.DAYS )
         throw new IOException( "Invalid work target unit for scheduled task " + row );
     }
 
@@ -429,10 +461,10 @@ final class XmlScheduleResults
   }
 
   /******************************************** number *******************************************/
-  private static Double number( XMLStreamReader xml, String name )
+  private static Double number( XMLStreamReader xml, String name ) throws IOException
   {
     // parse a cached quantity while preserving the distinction between missing and zero
     String value = attribute( xml, name );
-    return value == null ? null : Double.valueOf( value );
+    return value == null ? null : decimal( value, "task result " + name );
   }
 }

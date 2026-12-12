@@ -21,6 +21,7 @@ package rjc.jplanner.storage;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
@@ -42,11 +43,12 @@ import rjc.table.data.types.Time;
 
 public final class XmlPlanReader
 {
-  private final HashMap<Integer, Calendar> m_calendarsById = new HashMap<>(); // loaded calendars keyed by saved ID
-  private Plan                             m_plan;                            // plan currently being populated
-  private XMLStreamReader                  m_xml;                             // underlying StAX cursor for this read
-  private String                           m_calendarName;                    // name of default calendar, resolved once loading finishes
-  private boolean                          m_discardedSchedulingInputs;       // whether a saved scheduling input could not be restored
+  private final HashMap<Integer, Calendar> m_calendarsById      = new HashMap<>(); // loaded calendars keyed by saved ID
+  private final HashSet<Calendar>          m_recoveredCalendars = new HashSet<>(); // loaded calendars with a discarded entry
+  private Plan                             m_plan;                                 // plan currently being populated
+  private XMLStreamReader                  m_xml;                                  // underlying StAX cursor for this read
+  private String                           m_calendarName;                         // name of default calendar, resolved once loading finishes
+  private boolean                          m_discardedSchedulingInputs;            // whether a saved scheduling input could not be restored
 
   /******************************************** read *********************************************/
   public Plan read( XMLStreamReader xml ) throws Exception
@@ -60,6 +62,7 @@ public final class XmlPlanReader
     m_plan = new Plan();
     m_xml = xml;
     m_calendarsById.clear();
+    m_recoveredCalendars.clear();
     m_calendarName = null;
     m_discardedSchedulingInputs = false;
 
@@ -122,7 +125,7 @@ public final class XmlPlanReader
           case XmlLabels.XML_DAY_DATA -> processDays();
           case XmlLabels.XML_CAL_DATA -> processCalendars();
           case XmlLabels.XML_RES_DATA -> processResources();
-          case XmlLabels.XML_TASK_DATA -> new XmlTaskReader( m_plan, m_xml ).read();
+          case XmlLabels.XML_TASK_DATA -> m_discardedSchedulingInputs |= new XmlTaskReader( m_plan, m_xml ).read();
 
           default -> {
             // unrecognised section name - trace and skip its whole subtree
@@ -377,8 +380,8 @@ public final class XmlPlanReader
       throw new IOException( "Calendar id must be " + expectedId + " but was " + id );
 
     var normals = new ArrayList<DayType>();
-    // last exception wins on a duplicate date - no explicit duplicate detection here
     var exceptions = new HashMap<Date, DayType>();
+    boolean recovered = false;
 
     while ( m_xml.hasNext() )
     {
@@ -413,7 +416,10 @@ public final class XmlPlanReader
           }
           if ( date == null || day == null )
             throw new IOException( "Calendar exception requires date and day" );
-          exceptions.put( date, m_plan.getDayType( day ) );
+          DayType dayType = m_plan.getDayType( day );
+          DayType previous = exceptions.put( date, dayType );
+          // retain the last entry when conflicting exceptions describe the same date
+          recovered |= previous != null && previous != dayType;
         }
         else
         {
@@ -424,6 +430,7 @@ public final class XmlPlanReader
       catch ( IOException | RuntimeException exception )
       {
         // one bad normal-day or exception entry shouldn't discard the whole calendar
+        recovered = true;
         Utils.trace( "Error processing calendar element '" + element + "': " + exception.getMessage() );
       }
 
@@ -431,13 +438,17 @@ public final class XmlPlanReader
       XmlTraversal.skipElement( m_xml );
     }
 
-    // a calendar needs at least one normal day to define its cycle
+    // a calendar needs an anchor and at least one normal day to define its cycle
+    if ( anchor == null )
+      throw new IOException( "Calendar requires an anchor date" );
     if ( normals.isEmpty() )
       throw new IOException( "Calendar requires at least one normal day" );
 
     var calendar = new Calendar( name, anchor, normals.toArray( new DayType[0] ) );
     calendar.getExceptions().putAll( exceptions );
     m_plan.getCalendars().add( calendar );
+    if ( recovered )
+      m_recoveredCalendars.add( calendar );
 
     // keep the first accepted calendar for each file ID if a later section repeats it
     m_calendarsById.putIfAbsent( id, calendar );
@@ -542,6 +553,11 @@ public final class XmlPlanReader
     {
       String attrib = m_xml.getAttributeLocalName( i );
       String value = m_xml.getAttributeValue( i );
+      boolean schedulingInput = switch ( attrib )
+      {
+        case XmlLabels.XML_START, XmlLabels.XML_END, XmlLabels.XML_AVAIL, XmlLabels.XML_CALENDAR -> true;
+        default -> false;
+      };
       try
       {
         // each branch returns null on success, or a description of why the value was rejected
@@ -565,6 +581,7 @@ public final class XmlPlanReader
             Calendar calendar = m_calendarsById.get( calendarId );
             if ( calendar == null )
               throw new IOException( "Invalid resource calendar id: " + calendarId );
+            m_discardedSchedulingInputs |= m_recoveredCalendars.contains( calendar );
             yield resource.setValue( Resource.FIELD.Calendar.ordinal(), calendar, true );
           }
           case XmlLabels.XML_COMMENT -> resource.setValue( Resource.FIELD.Comment.ordinal(), value, true );
@@ -572,13 +589,15 @@ public final class XmlPlanReader
           default -> "Unhandled attribute '" + attrib + "' = '" + value + "'";
         };
         if ( problem != null )
+        {
+          m_discardedSchedulingInputs |= schedulingInput;
           Utils.trace( "Resource " + id + ": " + problem );
+        }
       }
       catch ( Exception exception )
       {
         // keep the resource and mark retained results stale if a scheduling input was discarded
-        if ( attrib.equals( XmlLabels.XML_AVAIL ) || attrib.equals( XmlLabels.XML_CALENDAR ) )
-          m_discardedSchedulingInputs = true;
+        m_discardedSchedulingInputs |= schedulingInput;
         Utils.trace( "Resource " + id + " attribute '" + attrib + "': " + exception.getMessage() );
       }
     }
@@ -625,6 +644,7 @@ public final class XmlPlanReader
         if ( m_calendarName.equals( calendar.getName() ) )
         {
           m_plan.setDefaultCalendar( calendar );
+          m_discardedSchedulingInputs |= m_recoveredCalendars.contains( calendar );
           return;
         }
 
@@ -636,10 +656,14 @@ public final class XmlPlanReader
       // use the first calendar when the saved default is unavailable or unspecified
       Utils.trace( "Default calendar '" + m_calendarName + "' not found; using calendar 0" );
       m_plan.setDefaultCalendar( m_plan.getCalendar( 0 ) );
+      m_discardedSchedulingInputs |= m_recoveredCalendars.contains( m_plan.getDefaultCalendar() );
     }
     else
+    {
       // calendar-data section was absent or empty - plan has no calendars at all
+      m_discardedSchedulingInputs = true;
       Utils.trace( "No calendars loaded" );
+    }
   }
 
 }

@@ -40,7 +40,7 @@ public final class WorkPeriod
    *
    * @param start start time of the work period
    * @param end   end time of the work period
-   * @throws NullPointerException if either endpoint is null
+   * @throws NullPointerException     if either endpoint is null
    * @throws IllegalArgumentException if the start is at or after the end
    */
   public WorkPeriod( Time start, Time end )
@@ -59,7 +59,7 @@ public final class WorkPeriod
    * @param start start of the work period in hours
    * @param end   end of the work period in hours
    * @throws java.time.DateTimeException if either hour value is non-finite or outside 0 through 24
-   * @throws IllegalArgumentException if the rounded start is at or after the rounded end
+   * @throws IllegalArgumentException    if the rounded start is at or after the rounded end
    */
   public static WorkPeriod ofHours( double start, double end )
   {

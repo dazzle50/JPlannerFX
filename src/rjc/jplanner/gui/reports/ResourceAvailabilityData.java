@@ -20,18 +20,12 @@ package rjc.jplanner.gui.reports;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.ArrayList;
 import java.util.List;
 
-import javafx.geometry.Insets;
-import rjc.jplanner.gui.CollapseBox;
 import rjc.jplanner.plan.Plan;
-import rjc.jplanner.plan.schedule.ResourceAvailability.Shift;
 import rjc.jplanner.plan.schedule.ResourceAvailability.Slot;
 import rjc.table.data.TableData;
 import rjc.table.data.types.Time;
-import rjc.table.view.Colours;
-import rjc.table.view.cell.CellVisual;
 
 /*************************************************************************************************/
 /********************** Table data for one page of resource availability *************************/
@@ -40,17 +34,10 @@ import rjc.table.view.cell.CellVisual;
 final class ResourceAvailabilityData extends TableData
 {
   private static final String[] HEADINGS = { "Resource", "Start", "End", "Working time", "Spare", "Available",
-      "Allocated" }; // report column titles
+      "Allocated" };                                                                                          // report column titles
 
-  // visible row containing a summary, a shift, or the action to reveal more shifts
-  record Row( Slot slot, Shift shift )
-  {
-  }
-
-  private final Plan       m_plan;                              // plan used to label resources
-  private final CellVisual m_resourceVisual = new CellVisual(); // styling shared by all resource names
-  private final CellVisual m_detailVisual   = new CellVisual(); // light grey styling shared by expanded rows
-  private List<Row>        m_rows           = List.of();        // visible rows on the current page
+  private final Plan            m_plan;                                                                       // plan used to label resources
+  private List<Slot>            m_rows   = List.of();                                                         // summaries on the current page
 
   /***************************************** constructor *****************************************/
   ResourceAvailabilityData( Plan plan )
@@ -58,51 +45,15 @@ final class ResourceAvailabilityData extends TableData
     // configure the seven read-only report columns
     m_plan = plan;
     setColumnCount( HEADINGS.length );
-    m_detailVisual.cellBackground = Colours.CELL_DISABLED_BACKGROUND;
-
-    // reserve the same space before the resource name on every summary row
-    var insets = m_resourceVisual.textInsets;
-    m_resourceVisual.textInsets = new Insets( insets.getTop(), insets.getRight(), insets.getBottom(),
-        insets.getLeft() + CollapseBox.CONTROL_WIDTH );
   }
 
   /****************************************** showPage *******************************************/
-  void showPage( List<Slot> slots, Slot expanded, List<Shift> shifts, boolean more )
+  void showPage( List<Slot> slots )
   {
-    // insert the requested detail immediately after its summary on the visible page
-    var rows = new ArrayList<Row>( slots.size() + shifts.size() + ( more ? 1 : 0 ) );
-    for ( var slot : slots )
-    {
-      rows.add( new Row( slot, null ) );
-      if ( slot == expanded )
-      {
-        for ( var shift : shifts )
-          rows.add( new Row( null, shift ) );
-        if ( more )
-          rows.add( new Row( null, null ) );
-      }
-    }
-
-    m_rows = rows;
-    setRowCount( rows.size() );
+    // replace the current page with the supplied summaries
+    m_rows = slots;
+    setRowCount( slots.size() );
     signalTableChanged();
-  }
-
-  /********************************************* row *********************************************/
-  Row row( int dataRow )
-  {
-    // ignore header and empty table positions
-    return dataRow >= 0 && dataRow < m_rows.size() ? m_rows.get( dataRow ) : null;
-  }
-
-  /****************************************** summaryRow *****************************************/
-  int summaryRow( Slot slot )
-  {
-    // locate the same summary after inserting or removing its detail rows
-    for ( int row = 0; row < m_rows.size(); row++ )
-      if ( m_rows.get( row ).slot() == slot )
-        return row;
-    throw new IllegalArgumentException( "Summary is outside the current page" );
   }
 
   /******************************************* getValue ******************************************/
@@ -115,24 +66,7 @@ final class ResourceAvailabilityData extends TableData
     if ( dataRow == HEADER )
       return HEADINGS[dataColumn];
 
-    var row = m_rows.get( dataRow );
-    if ( row.slot() == null )
-    {
-      var shift = row.shift();
-      if ( shift == null )
-        return dataColumn == 0 ? "Show more shifts" : null;
-
-      return switch ( dataColumn )
-      {
-        case 0 -> "    Working period";
-        case 1 -> shift.start();
-        case 2 -> shift.end();
-        case 3 -> duration( shift.end().toSerialMilliseconds() - shift.start().toSerialMilliseconds() );
-        default -> null;
-      };
-    }
-
-    var slot = row.slot();
+    var slot = m_rows.get( dataRow );
     return switch ( dataColumn )
     {
       case 0 -> AllocationReportData.resourceLabel( m_plan, slot.resource() );
@@ -144,19 +78,6 @@ final class ResourceAvailabilityData extends TableData
       case 6 -> slot.allocated();
       default -> throw new IllegalArgumentException( "Unrecognised availability column " + dataColumn );
     };
-  }
-
-  /****************************************** getVisual ******************************************/
-  @Override
-  public CellVisual getVisual( int dataColumn, int dataRow )
-  {
-    // apply resource padding and distinguish expanded details from summary rows
-    var row = row( dataRow );
-    if ( dataColumn >= 0 && row != null && row.slot() == null )
-      return m_detailVisual;
-    if ( dataColumn == 0 && row != null )
-      return m_resourceVisual;
-    return super.getVisual( dataColumn, dataRow );
   }
 
   /******************************************* duration ******************************************/

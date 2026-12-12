@@ -18,6 +18,7 @@
 
 package rjc.jplanner.plan;
 
+import java.util.Iterator;
 import java.util.Objects;
 
 import rjc.jplanner.plan.calendars.Calendar;
@@ -26,6 +27,9 @@ import rjc.jplanner.plan.days.DayType;
 import rjc.jplanner.plan.days.DayTypes;
 import rjc.jplanner.plan.resources.Resource;
 import rjc.jplanner.plan.resources.Resources;
+import rjc.jplanner.plan.schedule.AllocationInterval;
+import rjc.jplanner.plan.schedule.AllocationQueries;
+import rjc.jplanner.plan.schedule.AllocationQueries.OccupiedSegment;
 import rjc.jplanner.plan.schedule.AllocationStore;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Tasks;
@@ -165,6 +169,22 @@ public class Plan
   public AllocationStore.Selection getAllocations( Resource resource )
   {
     return m_allocations.getAllocations( resource );
+  }
+
+  /************************************ getOccupiedAllocations ***********************************/
+  // whole rows with working time inside the half-open interval, keeping their measured credits.
+  public AllocationStore.Selection getOccupiedAllocations( AllocationStore.Selection rows, long from, long to )
+  {
+    // interpret the selection only against the current measured schedule on this plan
+    return AllocationQueries.occupiedRows( this, rows, from, to );
+  }
+
+  /************************************** getOccupiedSegments ************************************/
+  // clipped dates for one current row; an edit or a new scheduling revision expires the iterator.
+  public Iterator<OccupiedSegment> getOccupiedSegments( AllocationInterval row, long from, long to )
+  {
+    // traverse occupied working periods lazily within both the row and the half-open query
+    return AllocationQueries.occupiedSegments( this, row, from, to );
   }
 
   /**************************************** setAllocations ***************************************/

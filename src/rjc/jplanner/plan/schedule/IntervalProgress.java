@@ -191,16 +191,16 @@ final class IntervalProgress
   {
   }
 
-  // tracks work from group grants that can require fractions finer than hundredths
+  // tracks work when grants or equivalent-day rates require exact fractions
   static final class ExactWorkTarget
   {
-    private ExactFraction m_remaining; // exact outstanding resource-milliseconds
+    private ExactFraction m_remaining; // outstanding work in the same units as the rate times elapsed milliseconds
 
     /**************************************** constructor ****************************************/
-    ExactWorkTarget( long targetMillis )
+    ExactWorkTarget( long target )
     {
-      // start from the entered whole resource-millisecond target
-      m_remaining = ExactFraction.of( targetMillis, 1 );
+      // start with whole resource-milliseconds or hundredths of a resource-day
+      m_remaining = ExactFraction.of( target, 1 );
     }
 
     /************************************** findCompletion ****************************************/

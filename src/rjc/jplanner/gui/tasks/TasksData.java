@@ -256,8 +256,8 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
   /**
    * IDataSwapRows - Swaps two rows in the data model to support row reordering/sorting.
    *
-   * @param row1  data-based index of the first row
-   * @param row2  data-based index of the second row
+   * @param row1 data-based index of the first row
+   * @param row2 data-based index of the second row
    * @return never returns while task reordering is unsupported
    * @throws UnsupportedOperationException because per-swap rejection cannot validate a complete reorder
    */
@@ -296,8 +296,8 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
   /**
    * Inserts blank tasks or restores the original blank objects retained by insertion history.
    *
-   * @param insertIndex  the data-based index at which to insert the tasks
-   * @param rowData      null entries for new blank tasks, or the original blank task objects for restoration
+   * @param insertIndex the data-based index at which to insert the tasks
+   * @param rowData     null entries for new blank tasks, or the original blank task objects for restoration
    * @return {@code true} if the blank tasks were successfully inserted
    * @throws IllegalArgumentException if data is invalid, contains named tasks, or insertion would precede task 0
    */
@@ -331,11 +331,11 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
 
   /***************************************** deleteRows ******************************************/
   /**
-   * Deletes an exact contiguous range of blank rows, retaining objects for insertion redo.
-   * Named tasks require the separate whole-group command; this method never expands a range.
+   * Deletes an exact contiguous range of blank rows, retaining objects for insertion redo. Named tasks require the separate whole-group command; this method
+   * never expands a range.
    *
-   * @param deleteIndex  the data-based index of the first task to delete
-   * @param count        the number of consecutive tasks to delete
+   * @param deleteIndex the data-based index of the first task to delete
+   * @param count       the number of consecutive tasks to delete
    * @return the original blank task objects in row order, retained for insertion redo
    * @throws IllegalArgumentException if {@code deleteIndex} or {@code count} are out of valid bounds
    */

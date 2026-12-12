@@ -119,8 +119,8 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   /**
    * IDataSwapRows - Swaps two rows in the data model to support row reordering/sorting.
    *
-   * @param row1  data-based index of the first row
-   * @param row2  data-based index of the second row
+   * @param row1 data-based index of the first row
+   * @param row2 data-based index of the second row
    * @return {@code true} always, as the swap cannot fail
    */
   @Override
@@ -134,11 +134,10 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   /**
    * IDataInsertDeleteRows - Inserts one or more rows at the specified position.
    *
-   * @param insertIndex  data-based index at which to insert; must be &gt;= 0
-   * @param rowData      non-null list of row data; {@code null} elements receive default content
+   * @param insertIndex data-based index at which to insert; must be &gt;= 0
+   * @param rowData     non-null list of row data; {@code null} elements receive default content
    * @return {@code true} if at least one row was inserted, {@code false} if the list is empty
-   * @throws IllegalArgumentException if {@code insertIndex} is out of range or
-   *                                  {@code rowData} is {@code null}
+   * @throws IllegalArgumentException if {@code insertIndex} is out of range or {@code rowData} is {@code null}
    */
   @Override
   public boolean insertRows( int insertIndex, List<Object> rowData )
@@ -163,12 +162,10 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   /**
    * IDataInsertDeleteRows - Deletes a contiguous range of rows from the data model.
    *
-   * @param deleteIndex  data-based index of the first row to delete; must be &gt;= 0
-   * @param count        number of consecutive rows to delete; must be &gt; 0
-   * @return a list of the deleted {@link EditableTableRow} rows, or {@code null} if the
-   *         operation failed
-   * @throws IllegalArgumentException if {@code deleteIndex} is out of range or
-   *                                  {@code count} is not positive
+   * @param deleteIndex data-based index of the first row to delete; must be &gt;= 0
+   * @param count       number of consecutive rows to delete; must be &gt; 0
+   * @return a list of the deleted {@link EditableTableRow} rows, or {@code null} if the operation failed
+   * @throws IllegalArgumentException if {@code deleteIndex} is out of range or {@code count} is not positive
    */
   @Override
   public List<Object> deleteRows( int deleteIndex, int count )

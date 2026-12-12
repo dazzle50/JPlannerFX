@@ -117,7 +117,7 @@ public final class AllocationInterval
   /**************************************** getQuantity ******************************************/
   public double getQuantity()
   {
-    // return the constant capacity occupied by this interval through its represented end
+    // return capacity occupied during working time inside the stored bounds
     return m_store.getQuantity( m_rowIndex );
   }
 

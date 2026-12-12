@@ -77,7 +77,14 @@ public final class Schedule
   public static void apply( Plan plan )
   {
     // apply the automatic run with bounded calendar and allocation work across the stored date range
-    apply( plan, DateTime.MAX_VALUE, true );
+    apply( plan, true );
+  }
+
+  /******************************************** apply ********************************************/
+  static void apply( Plan plan, boolean compactAllocations )
+  {
+    // let benchmarks compare both recorders through the same automatic publication path
+    apply( plan, DateTime.MAX_VALUE, true, compactAllocations );
   }
 
   /****************************************** schedule *******************************************/
@@ -85,11 +92,11 @@ public final class Schedule
   public static void schedule( Plan plan, DateTime limit )
   {
     // apply an attempt within the caller's inclusive horizon after workload admission
-    apply( plan, limit, false );
+    apply( plan, limit, false, true );
   }
 
   /******************************************** apply ********************************************/
-  private static void apply( Plan plan, DateTime limit, boolean countCalendarWork )
+  private static void apply( Plan plan, DateTime limit, boolean countCalendarWork, boolean compactAllocations )
   {
     // admit the run, calculate new results and publish one coherent attempt
     Objects.requireNonNull( plan, "plan" );
@@ -100,7 +107,7 @@ public final class Schedule
     TaskDateCalculation.AdmittedCalculation<TaskResult> admission;
     try
     {
-      calculation = TaskDateCalculation.forPlan( plan, countCalendarWork );
+      calculation = TaskDateCalculation.forPlan( plan, countCalendarWork, compactAllocations );
       admission = calculation.admitResultsWithProject( limit );
     }
     catch ( RuntimeException failure )

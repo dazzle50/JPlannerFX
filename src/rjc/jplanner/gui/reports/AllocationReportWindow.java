@@ -28,6 +28,8 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.Tooltip;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.stage.Stage;
@@ -138,7 +140,38 @@ public final class AllocationReportWindow extends Stage
     int[] widths = { 160, 230, 150, 150, 65, 95, 95 };
     for ( int column = 0; column < widths.length; column++ )
       table.getColumnsAxis().setNominalSize( column, widths[column] );
+    installBoundsHelp( table );
     return table;
+  }
+
+  /*************************************** installBoundsHelp *************************************/
+  private static void installBoundsHelp( TableView table )
+  {
+    // explain stored date-time boundaries on the two headers, including for stale results
+    String text = "Start and End mark the first and last occupied boundaries. The span can include calendar breaks. "
+        + "The work columns show the measured totals for the row.";
+    var help = new Tooltip();
+    help.setWrapText( true );
+    help.setMaxWidth( 360 );
+    var overlay = table.getCanvas().getOverlay();
+    overlay.addEventFilter( MouseEvent.MOUSE_MOVED, event ->
+    {
+      var point = table.sceneToLocal( event.getSceneX(), event.getSceneY() );
+      int column = table.getColumnIndex( (int) point.getX() );
+      boolean onHeader = point.getY() >= 0 && point.getY() < table.getHeaderHeight()
+          && point.getX() >= table.getHeaderWidth() && point.getX() < table.getCanvas().getWidth() && column >= 0
+          && column < table.getColumnsAxis().getCount();
+      int dataColumn = onHeader ? table.getColumnsAxis().getDataIndex( column ) : TableAxis.INVALID;
+      String next = dataColumn == 2 || dataColumn == 3 ? text : "";
+      if ( next.equals( help.getText() ) )
+        return;
+
+      help.hide();
+      Tooltip.uninstall( overlay, help );
+      help.setText( next );
+      if ( !next.isEmpty() )
+        Tooltip.install( overlay, help );
+    } );
   }
 
   /******************************************** refresh ******************************************/

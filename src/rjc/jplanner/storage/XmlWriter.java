@@ -37,17 +37,14 @@ import rjc.table.data.types.Time;
 /**
  * Writes small, well-formed XML documents directly to a {@link Writer}.
  * <p>
- * This class is intended for generated XML where the caller controls element and attribute names,
- * but attribute values may contain significant whitespace. Attribute carriage returns, line feeds,
- * and tabs are always written as character references so they survive XML parser attribute
- * normalisation (unlike {@link XMLStreamWriter}).
+ * This class is intended for generated XML where the caller controls element and attribute names, but attribute values may contain significant whitespace.
+ * Attribute carriage returns, line feeds, and tabs are always written as character references so they survive XML parser attribute normalisation (unlike
+ * {@link XMLStreamWriter}).
  * <p>
- * The writer is deliberately small and stateful. Attributes must be written immediately after
- * {@link #startElement(String)}, before text or child elements are written. Only one root element
- * is permitted; a second top-level {@link #startElement(String)} call is rejected.
+ * The writer is deliberately small and stateful. Attributes must be written immediately after {@link #startElement(String)}, before text or child elements are
+ * written. Only one root element is permitted; a second top-level {@link #startElement(String)} call is rejected.
  * <p>
- * Closing this object verifies that all elements have been ended, but does not close the underlying
- * {@link Writer}. The caller owns the destination writer.
+ * Closing this object verifies that all elements have been ended, but does not close the underlying {@link Writer}. The caller owns the destination writer.
  * <p>
  * This class is not thread-safe. Instances must be confined to a single thread.
  */
@@ -76,7 +73,7 @@ public final class XmlWriter implements AutoCloseable
    *
    * @param name the element name
    * @return this writer
-   * @throws IOException if writing fails
+   * @throws IOException           if writing fails
    * @throws IllegalStateException if a second root element is started
    */
   public XmlWriter startElement( String name ) throws IOException
@@ -104,13 +101,12 @@ public final class XmlWriter implements AutoCloseable
 
   /****************************************** attribute ******************************************/
   /**
-   * Writes an attribute on the current open start element.
-   * Time and date-time values omit zero trailing components, retaining at least hours and minutes.
+   * Writes an attribute on the current open start element. Time and date-time values omit zero trailing components, retaining at least hours and minutes.
    *
-   * @param name the attribute name
+   * @param name  the attribute name
    * @param value the attribute value; {@code null} is written as an empty string
    * @return this writer
-   * @throws IOException if writing fails
+   * @throws IOException           if writing fails
    * @throws IllegalStateException if no start element is open
    */
   public XmlWriter attribute( String name, Object value ) throws IOException
@@ -157,7 +153,7 @@ public final class XmlWriter implements AutoCloseable
    *
    * @param text the text to write; {@code null} writes nothing
    * @return this writer
-   * @throws IOException if writing fails
+   * @throws IOException           if writing fails
    * @throws IllegalStateException if no element is currently open
    */
   public XmlWriter text( String text ) throws IOException
@@ -227,8 +223,8 @@ public final class XmlWriter implements AutoCloseable
   /**
    * Flushes the underlying writer.
    * <p>
-   * If a start element is currently open, this closes its start tag first (as writing text or a
-   * child element would), so no further attributes can be added to it afterwards.
+   * If a start element is currently open, this closes its start tag first (as writing text or a child element would), so no further attributes can be added to
+   * it afterwards.
    *
    * @throws IOException if flushing fails
    */

@@ -21,7 +21,6 @@ package rjc.jplanner.gui.reports;
 import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 import javafx.animation.PauseTransition;
@@ -35,10 +34,6 @@ import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
-import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyEvent;
-import javafx.scene.input.MouseButton;
-import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -48,17 +43,13 @@ import javafx.stage.Stage;
 import javafx.stage.WindowEvent;
 import javafx.util.Duration;
 import rjc.jplanner.Main;
-import rjc.jplanner.gui.CollapseBox;
 import rjc.jplanner.gui.TimeSpanField;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.resources.Resource;
 import rjc.jplanner.plan.schedule.ResourceAvailability;
-import rjc.jplanner.plan.schedule.ResourceAvailability.Shift;
 import rjc.jplanner.plan.schedule.ResourceAvailability.Slot;
-import rjc.jplanner.plan.tasks.Task;
-import rjc.jplanner.plan.tasks.TaskResources;
 import rjc.table.control.DateField;
 import rjc.table.data.types.Date;
 import rjc.table.data.types.DateTime;
@@ -72,8 +63,7 @@ import rjc.table.view.cell.CellDrawer;
 
 public final class ResourceAvailabilityWindow extends Stage
 {
-  private static final int PAGE_SIZE   = 2500; // summary rows on one page
-  private static final int SHIFT_BATCH = 50;   // working periods to reveal at a time
+  private static final int PAGE_SIZE = 2500; // summary rows on one page
 
   // resource identity and the text used in the resource picker
   private record ResourceChoice( Resource resource, String label )
@@ -157,17 +147,11 @@ public final class ResourceAvailabilityWindow extends Stage
   private final HBox                     m_paging      = new HBox( 8, m_previous, m_pageLabel, m_next ); // controls for multi-page results
   private final PauseTransition          m_filterDelay = new PauseTransition( Duration.millis( 180 ) );  // wait for typing
   private final List<List<Slot>>         m_pages       = new ArrayList<>();                              // pages already visited under these filters
-  private final List<Shift>              m_shifts      = new ArrayList<>();                              // working periods shown for the expanded row
 
-  private Slot                           m_expanded;                                                     // summary row currently expanded
-  private Iterator<Shift>                m_shiftCursor;                                                  // undisplayed working periods
-
-  private boolean                        m_refreshingResources;                                          // suppress selection changes while refreshing the
-                                                                                                         // picker
+  private boolean                        m_refreshingResources;                                          // suppress selection changes while refreshing the picker
   private ResourceAvailability           m_results;                                                      // calculation positioned at the next unread row
   private Filters                        m_filters;                                                      // filters used to calculate the current results
-  private Slot                           m_pending;                                                      // first unread row, or null when the result is
-                                                                                                         // exhausted
+  private Slot                           m_pending;                                                      // first unread row, or null when the result is exhausted
   private int                            m_page;                                                         // index of the displayed page
 
   /***************************************** constructor *****************************************/
@@ -242,7 +226,7 @@ public final class ResourceAvailabilityWindow extends Stage
   /***************************************** createTable *****************************************/
   private TableView createTable()
   {
-    // show summaries and their expandable working periods in the existing report table
+    // show working-time summaries in the existing report table
     var table = new TableView( m_data, "Resource Availability" )
     {
       @Override
@@ -258,29 +242,6 @@ public final class ResourceAvailabilityWindow extends Stage
             if ( dataColumn == 0 )
               return Pos.CENTER_LEFT;
             return value instanceof BigDecimal ? Pos.CENTER_RIGHT : super.getTextAlignment();
-          }
-
-          @Override
-          protected void drawContent()
-          {
-            // draw the resource name and its box within the visible part of the cell
-            var row = dataColumn == 0 ? m_data.row( dataRow ) : null;
-            if ( row == null || row.slot() == null )
-            {
-              super.drawContent();
-              return;
-            }
-
-            var insets = getZoomTextInsets();
-            if ( w - insets.getLeft() - insets.getRight() >= 1.0 )
-              super.drawContent();
-
-            if ( row.slot().hasGaps() )
-            {
-              var box = CollapseBox.getBounds( this, view.getZoom().get() );
-              if ( box != null )
-                CollapseBox.draw( gc, box, row.slot() != m_expanded );
-            }
           }
 
           @Override
@@ -300,146 +261,19 @@ public final class ResourceAvailabilityWindow extends Stage
       }
     };
 
-    // keep each summary and its detail together when the visible page is rebuilt
+    // preserve summary order and keep the working-time heading visible
     ReportTable.configure( table );
-    int[] widths = { 180, 215, 215, 115, 102, 102, 102 };
+    int[] widths = { 180, 215, 215, 145, 102, 102, 102 };
     for ( int column = 0; column < widths.length; column++ )
       table.getColumnsAxis().setNominalSize( column, widths[column] );
 
-    table.addEventHandler( MouseEvent.MOUSE_CLICKED, this::detailClicked );
-    table.addEventFilter( KeyEvent.KEY_PRESSED, this::detailKeyPressed );
     return table;
-  }
-
-  /***************************************** detailClicked ***************************************/
-  private void detailClicked( MouseEvent event )
-  {
-    // toggle the summary only when its control is clicked, or activate the show-more row
-    if ( event.getButton() != MouseButton.PRIMARY || event.getClickCount() != 1 )
-      return;
-
-    var point = m_table.sceneToLocal( event.getSceneX(), event.getSceneY() );
-    // a partially visible cell can extend beyond the canvas into a scrollbar
-    if ( point.getX() < m_table.getHeaderWidth() || point.getY() < m_table.getHeaderHeight()
-        || point.getX() >= m_table.getCanvas().getWidth() || point.getY() >= m_table.getCanvas().getHeight() )
-      return;
-
-    int column = m_table.getColumnIndex( (int) point.getX() );
-    int row = m_table.getRowIndex( (int) point.getY() );
-    if ( !isResourceCell( column, row ) )
-      return;
-
-    var cell = m_table.getCellDrawer();
-    cell.setIndex( m_table, column, row );
-    double x = point.getX() - cell.x;
-    if ( x < 0 || x >= cell.w || point.getY() < cell.y || point.getY() >= cell.y + cell.h )
-      return;
-
-    // resolve the row from the clicked cell without relying on the renderer's cached data
-    int dataRow = cell.getDataRow();
-    var detail = m_data.row( dataRow );
-    if ( detail == null )
-      return;
-
-    // use the drawn box bounds for expandable summaries
-    if ( detail.slot() != null )
-    {
-      if ( !detail.slot().hasGaps() )
-        return;
-      cell.getValueVisual();
-      var box = CollapseBox.getBounds( cell, m_table.getZoom().get() );
-      if ( box == null || !box.contains( point ) )
-        return;
-    }
-
-    if ( activateDetail( column, dataRow ) )
-      event.consume();
-  }
-
-  /*************************************** detailKeyPressed **************************************/
-  private void detailKeyPressed( KeyEvent event )
-  {
-    // let Space or Enter activate the focused resource cell
-    if ( event.getCode() != KeyCode.SPACE && event.getCode() != KeyCode.ENTER )
-      return;
-
-    var focus = m_table.getFocusCell();
-    if ( isResourceCell( focus.getColumn(), focus.getRow() )
-        && activateDetail( focus.getColumn(), m_table.getRowsAxis().getDataIndex( focus.getRow() ) ) )
-      event.consume();
-  }
-
-  /**************************************** isResourceCell ***************************************/
-  private boolean isResourceCell( int column, int row )
-  {
-    // check for a body cell mapped to the Resource column
-    return column >= 0 && column < m_table.getColumnsAxis().getCount()
-        && m_table.getColumnsAxis().getDataIndex( column ) == 0 && row >= 0 && row < m_table.getRowsAxis().getCount();
-  }
-
-  /**************************************** activateDetail ***************************************/
-  private boolean activateDetail( int column, int dataRow )
-  {
-    // keep one summary expanded and advance its working-period cursor in batches
-    var row = m_data.row( dataRow );
-    if ( row == null || row.shift() != null )
-      return false;
-
-    Slot slot = row.slot();
-    if ( slot != null )
-    {
-      if ( !slot.hasGaps() )
-        return false;
-
-      boolean opening = slot != m_expanded;
-      clearDetail();
-      if ( opening )
-      {
-        m_expanded = slot;
-        m_shiftCursor = m_results.shifts( slot );
-      }
-    }
-
-    if ( m_shiftCursor != null )
-    {
-      for ( int i = 0; i < SHIFT_BATCH && m_shiftCursor.hasNext(); i++ )
-        m_shifts.add( m_shiftCursor.next() );
-      if ( !m_shiftCursor.hasNext() )
-        m_shiftCursor = null;
-    }
-
-    // keep focus on the toggled summary or the first newly revealed period
-    updateRows();
-    int focusRow = m_table.getRowsAxis().getViewIndex( slot == null ? dataRow : m_data.summaryRow( slot ) );
-    m_table.getFocusCell().setPosition( column, focusRow );
-    m_table.getSelectCell().setPosition( column, focusRow );
-    m_table.getSelection().clear();
-    m_table.getSelection().select( column, focusRow, column, focusRow );
-    m_table.scrollTo( m_table.getFocusCell() );
-    return true;
-  }
-
-  /****************************************** clearDetail ****************************************/
-  private void clearDetail()
-  {
-    // discard the previously expanded summary and its working periods
-    m_expanded = null;
-    m_shiftCursor = null;
-    m_shifts.clear();
-  }
-
-  /****************************************** updateRows *****************************************/
-  private void updateRows()
-  {
-    // project the current page with any working periods revealed beneath their summary
-    m_data.showPage( m_pages.isEmpty() ? List.of() : m_pages.get( m_page ), m_expanded, m_shifts,
-        m_shiftCursor != null );
   }
 
   /**************************************** refreshDisplay ***************************************/
   public void refreshDisplay()
   {
-    // update resource labels and date formats while preserving the current page and shifts
+    // update resource labels and date formats while preserving the current page
     refreshResourceChoices();
     m_table.redraw();
   }
@@ -511,7 +345,7 @@ public final class ResourceAvailabilityWindow extends Stage
         var selected = m_resource.getValue();
         var workingTime = m_workingTime.getTimeSpan();
         var entered = new Filters( selected, from, through, spare, workingTime );
-        // focus loss may reformat a filter just as a row is expanded
+        // keep the page when focus loss only reformats a filter
         if ( entered.equals( m_filters ) )
           return;
 
@@ -551,8 +385,7 @@ public final class ResourceAvailabilityWindow extends Stage
       return "Schedule out of date. Run Schedule (F9) to refresh availability.";
     if ( m_plan.getScheduleOutcome() != ScheduleOutcome.COMPLETE )
       return "Schedule partial. A complete schedule is needed to calculate availability.";
-    if ( !m_plan.hasAllocationResults() && m_plan.getTasks().stream().anyMatch(
-        task -> !task.isBlank() && task.getValue( Task.FIELD.Resources.ordinal() ) instanceof TaskResources ) )
+    if ( !ResourceAvailability.hasKnownNamedOccupancy( m_plan ) )
       return "Run Schedule (F9) to calculate allocations for this saved plan.";
     return null;
   }
@@ -589,8 +422,7 @@ public final class ResourceAvailabilityWindow extends Stage
     m_table.getSelection().clear();
     m_table.getFocusCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
     m_table.getSelectCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
-    clearDetail();
-    updateRows();
+    m_data.showPage( m_pages.isEmpty() ? List.of() : m_pages.get( page ) );
     m_table.getVerticalScrollBar().setValue( 0 );
     // show paging controls only when there is a preceding or following page
     boolean hasPrevious = page > 0;

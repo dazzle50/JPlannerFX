@@ -196,8 +196,11 @@ public class TasksView extends TableView
       case Comment:
         return new EditorText();
 
-      case Duration, Work, Rounding:
+      case Duration, Rounding:
         return new EditorTimeSpan();
+
+      case Work:
+        return EditorTimeSpan.forWork();
 
       case Start, End:
         return new EditorDateTime();

@@ -27,13 +27,28 @@ import rjc.table.view.editor.AbstractCellEditor;
 
 public class EditorTimeSpan extends AbstractCellEditor
 {
-  TimeSpanField m_editor = new TimeSpanField(); // time-span editor
+  private final TimeSpanField m_editor; // time-span editor
 
   /**************************************** constructor ******************************************/
   public EditorTimeSpan()
   {
-    // create time-span table cell editor
+    // create the shared editor for duration and rounding inputs
+    this( new TimeSpanField() );
+  }
+
+  /**************************************** constructor ******************************************/
+  private EditorTimeSpan( TimeSpanField editor )
+  {
+    // use the supplied time-span control as the table editor
+    m_editor = editor;
     setControl( m_editor );
+  }
+
+  /****************************************** forWork ********************************************/
+  public static EditorTimeSpan forWork()
+  {
+    // create the editor for an entered work target
+    return new EditorTimeSpan( TimeSpanField.forWork() );
   }
 
   /******************************************* getValue ******************************************/
@@ -50,6 +65,14 @@ public class EditorTimeSpan extends AbstractCellEditor
   {
     // pass optional time-spans and opening keystrokes through to the control
     m_editor.setValue( value );
+  }
+
+  /******************************************* isError *******************************************/
+  @Override
+  public Boolean isError()
+  {
+    // reject invalid text even if the shared status has been cleared
+    return !m_editor.isValueValid() || super.isError();
   }
 
   /***************************************** isValueValid ****************************************/

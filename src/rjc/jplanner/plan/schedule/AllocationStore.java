@@ -19,9 +19,11 @@
 package rjc.jplanner.plan.schedule;
 
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 import rjc.jplanner.plan.resources.Resource;
 import rjc.jplanner.plan.tasks.Task;
@@ -302,11 +304,12 @@ public final class AllocationStore
         Long.MAX_VALUE );
   }
 
-  /**************************************** overlapping ******************************************/
-  public Selection overlapping( long from, long to )
+  /************************************* overlappingBounds **************************************/
+  // match stored date-time bounds, including any calendar closures inside a row.
+  public Selection overlappingBounds( long from, long to )
   {
-    // select complete rows intersecting the half-open window without clipping their measured work
-    return m_all.overlapping( from, to );
+    // return whole stored rows whose bounds intersect the half-open query
+    return m_all.overlappingBounds( from, to );
   }
 
   /**************************************** getInterval ******************************************/
@@ -500,13 +503,39 @@ public final class AllocationStore
       return m_store.getWorkDays( getRowIndex( index ) );
     }
 
-    /**************************************** overlapping ******************************************/
-    public Selection overlapping( long from, long to )
+    /************************************* overlappingBounds **************************************/
+    // match stored date-time bounds without interpreting the resource calendar.
+    public Selection overlappingBounds( long from, long to )
     {
-      // select complete rows intersecting the half-open window without clipping their measured work
+      // return whole stored rows whose bounds intersect the half-open query
       if ( from > to )
         throw new IllegalArgumentException( "Allocation window end precedes its start" );
       return from == to ? m_store.m_empty : selectRows( -1, -1, from, to );
+    }
+
+    /***************************************** retainRows ******************************************/
+    Selection retainRows( IntPredicate matches )
+    {
+      // evaluate each candidate once and retain only canonical indexes for the matching rows
+      if ( m_size == 0 )
+        return this;
+
+      var matching = new BitSet( m_size );
+      for ( int index = 0; index < m_size; index++ )
+        if ( matches.test( index ) )
+          matching.set( index );
+
+      int count = matching.cardinality();
+      if ( count == 0 )
+        return m_store.m_empty;
+      if ( count == m_size )
+        return this;
+
+      int[] rows = new int[count];
+      int output = 0;
+      for ( int index = matching.nextSetBit( 0 ); index >= 0; index = matching.nextSetBit( index + 1 ) )
+        rows[output++] = getRowIndex( index );
+      return new Selection( m_store, rows, 0, count );
     }
 
     /****************************************** selectRows *****************************************/

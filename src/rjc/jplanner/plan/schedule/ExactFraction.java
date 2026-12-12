@@ -53,6 +53,13 @@ final class ExactFraction implements Comparable<ExactFraction>
     return new ExactFraction( BigInteger.valueOf( numerator ), BigInteger.valueOf( denominator ) );
   }
 
+  /**************************************** hasSameValue *****************************************/
+  boolean hasSameValue( ExactFraction other )
+  {
+    // compare the reduced fractions without projection or cross multiplication
+    return this == other || m_numerator.equals( other.m_numerator ) && m_denominator.equals( other.m_denominator );
+  }
+
   /******************************************* isZero ********************************************/
   boolean isZero()
   {
