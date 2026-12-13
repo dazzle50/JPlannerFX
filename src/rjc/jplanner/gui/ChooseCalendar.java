@@ -18,9 +18,10 @@
 
 package rjc.jplanner.gui;
 
+import java.util.ArrayList;
+
 import rjc.jplanner.plan.calendars.Calendar;
 import rjc.jplanner.plan.calendars.Calendars;
-import rjc.table.Utils;
 import rjc.table.control.ChooseField;
 
 /*************************************************************************************************/
@@ -29,26 +30,36 @@ import rjc.table.control.ChooseField;
 
 public class ChooseCalendar extends ChooseField
 {
+  private final Calendars m_calendars; // live plan choices, refreshed after edits to the calendar table
 
   /**************************************** constructor ******************************************/
   public ChooseCalendar( Calendars calendars )
   {
-    // create a choose-field populated with the plan calendar names
-    super( calendars.toArray() );
+    // keep a missing plan default explicit while offering the calendars available to repair it
+    super( new Object[] { "No calendars available" } );
+    m_calendars = calendars;
+    refreshChoices( null );
   }
 
   /***************************************** getCalendar *****************************************/
   public Calendar getCalendar()
   {
-    // return the selected calendar
-    return (Calendar) getSelected();
+    // return the selected calendar when the plan has calendar choices
+    return getSelected() instanceof Calendar calendar ? calendar : null;
   }
 
   /**************************************** refreshChoices ***************************************/
-  public void refreshChoices()
+  public void refreshChoices( Calendar selected )
   {
-    // TODO refresh choices as list of calendar names might have changed
-    Utils.trace( "NOT YET IMPLEMENTED" );
+    // reload choices when returning from the calendar table and preserve an unset default
+    var choices = new ArrayList<Object>();
+    if ( m_calendars.isEmpty() )
+      choices.add( "No calendars available" );
+    else if ( selected == null )
+      choices.add( "No default calendar" );
+    choices.addAll( m_calendars );
+    setChoices( choices );
+    setSelected( selected );
   }
 
 }

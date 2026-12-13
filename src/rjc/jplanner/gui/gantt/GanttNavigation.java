@@ -133,9 +133,12 @@ class GanttNavigation
   /**************************************** defaultStart *****************************************/
   private long defaultStart()
   {
-    // start one calendar week before the plan default, within the stored date range
+    // start one week before the plan default, using today for display when the plan has no start
+    var start = m_context.getPlan().getDefaultStart();
+    if ( start == null )
+      start = DateTime.now();
     return Math.max( DateTime.MIN_VALUE.toSerialMilliseconds(),
-        m_context.getPlan().getDefaultStart().toSerialMilliseconds() - INITIAL_LEAD_DAYS * Time.MILLIS_PER_DAY );
+        start.toSerialMilliseconds() - INITIAL_LEAD_DAYS * Time.MILLIS_PER_DAY );
   }
 
   /******************************************** zoom *********************************************/

@@ -27,10 +27,7 @@ import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyCombination.Modifier;
 import javafx.stage.WindowEvent;
 import rjc.jplanner.gui.PlanContext;
-import rjc.jplanner.storage.FileNew;
-import rjc.jplanner.storage.FileOpen;
-import rjc.jplanner.storage.FileSave;
-import rjc.jplanner.storage.FileSaveAs;
+import rjc.jplanner.gui.PlanFileActions;
 
 /*************************************************************************************************/
 /**************************** File menu for main application menu bar ****************************/
@@ -53,6 +50,7 @@ public class FileMenu extends Menu
     getItems().add( open() );
     getItems().add( save() );
     getItems().add( saveAs() );
+    getItems().add( recoveryReport() );
     getItems().add( new SeparatorMenuItem() );
     getItems().add( printPreview() );
     getItems().add( print() );
@@ -66,7 +64,7 @@ public class FileMenu extends Menu
     // start a new plan
     MenuItem fileNew = new MenuItem( "New" );
     fileNew.setAccelerator( new KeyCodeCombination( KeyCode.N, CONTROL ) );
-    fileNew.setOnAction( event -> new FileNew( m_context ) );
+    fileNew.setOnAction( event -> PlanFileActions.newPlan( m_context ) );
     return fileNew;
   }
 
@@ -76,7 +74,7 @@ public class FileMenu extends Menu
     // open a plan file
     MenuItem fileOpen = new MenuItem( "Open..." );
     fileOpen.setAccelerator( new KeyCodeCombination( KeyCode.O, CONTROL ) );
-    fileOpen.setOnAction( event -> new FileOpen( m_context ) );
+    fileOpen.setOnAction( event -> PlanFileActions.open( m_context ) );
     return fileOpen;
   }
 
@@ -86,7 +84,7 @@ public class FileMenu extends Menu
     // save plan to file
     MenuItem fileSave = new MenuItem( "Save" );
     fileSave.setAccelerator( new KeyCodeCombination( KeyCode.S, CONTROL ) );
-    fileSave.setOnAction( event -> FileSave.saveCurrent( m_context ) );
+    fileSave.setOnAction( event -> PlanFileActions.saveCurrent( m_context ) );
     return fileSave;
   }
 
@@ -95,8 +93,18 @@ public class FileMenu extends Menu
   {
     // save plan to a new file
     MenuItem fileSaveAs = new MenuItem( "Save As..." );
-    fileSaveAs.setOnAction( event -> new FileSaveAs( m_context ) );
+    fileSaveAs.setOnAction( event -> PlanFileActions.saveAs( m_context ) );
     return fileSaveAs;
+  }
+
+  /**************************************** recoveryReport ***************************************/
+  private MenuItem recoveryReport()
+  {
+    // enable the report for as long as its plan is active
+    MenuItem report = new MenuItem( "Recovery Report..." );
+    report.disableProperty().bind( m_context.recoveryReportProperty().isNull() );
+    report.setOnAction( event -> PlanFileActions.showRecoveryReport( m_context ) );
+    return report;
   }
 
   /**************************************** printPreview *****************************************/

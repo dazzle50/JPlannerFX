@@ -19,27 +19,31 @@
 package rjc.jplanner.storage;
 
 import java.io.IOException;
+import java.time.DateTimeException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.EnumSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
-import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
-import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.TimeSpan.Unit;
 import rjc.jplanner.plan.resources.Resource;
 import rjc.jplanner.plan.schedule.AllocationStore;
+import rjc.jplanner.plan.schedule.TaskResult;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskHierarchy;
 import rjc.jplanner.plan.tasks.TaskTiming;
-import rjc.jplanner.plan.tasks.TaskType;
 import rjc.jplanner.plan.tasks.TaskWarning;
+import rjc.jplanner.storage.PlanLoadReport.SavedAttribute;
 import rjc.table.data.types.DateTime;
 
 /*************************************************************************************************/
@@ -48,18 +52,70 @@ import rjc.table.data.types.DateTime;
 
 final class XmlScheduleResults
 {
-  private static final String  RESULTS_VERSION = "3";                                                                  // calendar-backed allocation bounds
-  private static final Pattern RESULT_DECIMAL  = Pattern.compile( "([+-]?[0-9]+(?:\\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?" ); // stored
-                                                                                                                       // quantities and credits
+  private static final String      RESULTS_VERSION = "3";                                                                                                                                       // calendar-backed
+                                                                                                                                                                                                // allocation
+                                                                                                                                                                                                // bounds
+  private static final Pattern     RESULT_DECIMAL  = Pattern
+      .compile( "([+-]?[0-9]+(?:\\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?" );                                                                                                                            // stored
+                                                                                                                                                                                                // quantities
+                                                                                                                                                                                                // and
+                                                                                                                                                                                                // credits
+  private static final Set<String> HEADER_FIELDS   = Set.of( XmlLabels.XML_VERSION, XmlLabels.XML_OUTCOME,                                                                                      // supported
+                                                                                                                                                                                                // cache
+                                                                                                                                                                                                // metadata
+      XmlLabels.XML_OUT_OF_DATE, XmlLabels.XML_REASON, XmlLabels.XML_ALLOCATIONS_MEASURED );
+  private static final Set<String> TASK_FIELDS     = Set.of( XmlLabels.XML_ID, XmlLabels.XML_START, XmlLabels.XML_END,                                                                          // supported
+                                                                                                                                                                                                // task
+                                                                                                                                                                                                // result
+                                                                                                                                                                                                // fields
+      XmlLabels.XML_ROUNDED_END, XmlLabels.XML_START_STATUS, XmlLabels.XML_END_STATUS, XmlLabels.XML_DURATION,
+      XmlLabels.XML_DURATION_UNIT, XmlLabels.XML_WORK_MILLIS, XmlLabels.XML_WORK_DAYS, XmlLabels.XML_WARNINGS );
+
+  // decoded values for an allocation waiting for its closing tag
+  private record AllocationRow( int task, int resource, long start, long end, double quantity, double workMillis,
+      double workDays )
+  {
+  }
+
+  private final Plan                                   m_plan;                                   // detached plan whose input identities bind the results
+  private final PlanLoadReport                         m_report;                                 // diagnostics for this load
+  private final XmlResourceReader.Recovery             m_resourceRecovery;                       // repaired resource rows used by the cache
+  private final TaskHierarchy                          m_hierarchy;                              // roles used to interpret saved result rows
+  private final XmlTaskReader.Outline                  m_outline;                                // recovered task identities and affected ancestors
+  private final SavedAttribute                         m_version;                                // position of the saved cache header
+  private final SavedAttribute                         m_freshness;                              // saved freshness and its position
+  private final ScheduleOutcome                        m_outcome;                                // saved outcome
+  private final String                                 m_reason;                                 // saved reason for a partial result
+  private final TaskResult[]                           m_results;                                // staged results by task row
+  private final SavedAttribute[]                       m_resultIds;                              // locations of saved task result IDs
+  private final LinkedHashMap<Integer, SavedAttribute> m_unassignedRows = new LinkedHashMap<>(); // first Unassigned row per task
+  private AllocationStore.Builder                      m_allocations;                            // single builder for the complete allocation table
+  private boolean                                      m_measured;                               // whether the allocation table can be kept
+  private boolean                                      m_resultLost;                             // whether a saved task result was rejected
+  private boolean                                      m_repairedResourceUsed;                   // whether a saved allocation used a repaired resource
 
   /***************************************** constructor *****************************************/
-  private XmlScheduleResults()
+  private XmlScheduleResults( Plan plan, PlanLoadReport report, SavedAttribute version, SavedAttribute freshness,
+      ScheduleOutcome outcome, String reason, XmlResourceReader.Recovery resourceRecovery,
+      XmlTaskReader.Outline outline )
   {
-    // keep this XML mapper static
+    // stage the cache against its input identities without changing the plan
+    m_plan = plan;
+    m_report = report;
+    m_resourceRecovery = resourceRecovery;
+    m_outline = outline;
+    m_hierarchy = plan.getTasks().buildHierarchy();
+    m_resultLost = !outline.incompleteAncestors().isEmpty();
+    m_version = version;
+    m_freshness = freshness;
+    m_outcome = outcome;
+    m_reason = reason;
+    m_results = new TaskResult[plan.getTasks().size()];
+    m_resultIds = new SavedAttribute[m_results.length];
   }
 
   /******************************************** write ********************************************/
-  static void write( Plan plan, XmlWriter xml, TaskHierarchy hierarchy ) throws IOException
+  static void write( Plan plan, XmlWriter xml, TaskHierarchy hierarchy, Map<Task, Integer> taskRows ) throws IOException
   {
     // write cached results independently of the current task inputs
     AllocationStore allocations = plan.getAllocations();
@@ -88,7 +144,10 @@ final class XmlScheduleResults
       var timing = task.getRetainedTiming();
       var values = task.getCalculatedValues();
       boolean summary = row == 0 || hierarchy.hasChildren( row );
-      validateResult( task, row, summary, stale, complete, emptyProject, timing, values );
+      var result = new TaskResult( timing, values, task.getWarnings() );
+      result.validateIntrinsic( row );
+      if ( !stale )
+        result.validateAgainstInputs( task, row, summary, complete, emptyProject );
 
       xml.startElement( XmlLabels.XML_TASK_RESULT );
       xml.attribute( XmlLabels.XML_ID, row );
@@ -109,19 +168,15 @@ final class XmlScheduleResults
       xml.endElement();
     }
     if ( allocations.size() != 0 )
-      writeAllocations( plan, xml, allocations, hierarchy );
+      writeAllocations( plan, xml, allocations, hierarchy, taskRows );
     xml.endElement();
   }
 
   /**************************************** writeAllocations **************************************/
-  private static void writeAllocations( Plan plan, XmlWriter xml, AllocationStore allocations, TaskHierarchy hierarchy )
-      throws IOException
+  private static void writeAllocations( Plan plan, XmlWriter xml, AllocationStore allocations, TaskHierarchy hierarchy,
+      Map<Task, Integer> taskRows ) throws IOException
   {
     // write the seven stored fields with participant identities mapped to the current file's ids
-    var taskIds = new IdentityHashMap<Task, Integer>();
-    for ( int id = 1; id < plan.getTasks().size(); id++ )
-      if ( !plan.getTask( id ).isBlank() )
-        taskIds.put( plan.getTask( id ), id );
     var resourceIds = new IdentityHashMap<Resource, Integer>();
     if ( plan.getResources().isEmpty() || plan.getResource( 0 ) == null )
       throw new IOException( "Allocation results require the Unassigned resource" );
@@ -133,9 +188,9 @@ final class XmlScheduleResults
 
     for ( int row = 0; row < allocations.size(); row++ )
     {
-      Integer task = taskIds.get( allocations.getTask( row ) );
+      Integer task = taskRows.get( allocations.getTask( row ) );
       Integer resource = resourceIds.get( allocations.getResource( row ) );
-      if ( task == null || resource == null )
+      if ( task == null || task == 0 || resource == null )
         throw new IOException( "Allocation must refer to a live task and resource" );
       if ( hierarchy.hasChildren( task ) )
         throw new IOException( "Allocation cannot refer to summary task " + task );
@@ -190,109 +245,320 @@ final class XmlScheduleResults
     return sign + digits.substring( 0, shiftedPoint ) + "." + digits.substring( shiftedPoint );
   }
 
-  /********************************************* read ********************************************/
-  static void read( Plan plan, XMLStreamReader xml ) throws IOException, XMLStreamException
+  /****************************************** readHeader *****************************************/
+  static XmlScheduleResults readHeader( Plan plan, XMLStreamReader xml, PlanLoadReport report,
+      XmlResourceReader.Recovery resourceRecovery, XmlTaskReader.Outline outline ) throws XMLStreamException
   {
-    // restore one retained attempt after its task inputs and row identities have been loaded
-    if ( plan.getTasks().isEmpty() )
-      throw new IOException( "Schedule results must follow task data" );
-    var hierarchy = plan.getTasks().buildHierarchy();
-    if ( !RESULTS_VERSION.equals( attribute( xml, XmlLabels.XML_VERSION ) ) )
-      throw new IOException( "Unsupported schedule results version" );
-    String measurement = attribute( xml, XmlLabels.XML_ALLOCATIONS_MEASURED );
-    if ( !( "true".equals( measurement ) || "false".equals( measurement ) ) )
-      throw new IOException( "Invalid allocation measurement status" );
-    boolean measured = Boolean.parseBoolean( measurement );
-    var outcome = ScheduleOutcome.valueOf( attribute( xml, XmlLabels.XML_OUTCOME ) );
-    String freshness = attribute( xml, XmlLabels.XML_OUT_OF_DATE );
-    if ( !( "true".equals( freshness ) || "false".equals( freshness ) ) )
-      throw new IOException( "Invalid schedule result freshness" );
-    boolean stale = Boolean.parseBoolean( freshness );
-    String reason = attribute( xml, XmlLabels.XML_REASON );
-
-    boolean[] seen = new boolean[plan.getTasks().size()];
-    boolean complete = outcome == ScheduleOutcome.COMPLETE && !stale;
-    boolean emptyProject = complete && plan.getTasks().getNotNullCount() == 0;
-    AllocationStore.Builder allocations = null;
-    while ( xml.nextTag() == XMLStreamConstants.START_ELEMENT )
+    // validate the cache header before binding records to the plan's input rows
+    var version = SavedAttribute.of( xml, attribute( xml, XmlLabels.XML_VERSION ) );
+    if ( !RESULTS_VERSION.equals( version.value() ) )
     {
-      String element = xml.getLocalName();
-      if ( XmlLabels.XML_ALLOCATION.equals( element ) )
-      {
-        if ( !measured )
-          throw new IOException( "Allocation rows require measured results" );
+      discard( xml, report, XmlLabels.XML_VERSION, "Unsupported schedule results version" );
+      return null;
+    }
+    if ( plan.getTasks().isEmpty() )
+    {
+      discard( xml, report, XmlLabels.XML_VERSION, "Schedule results must follow task data" );
+      return null;
+    }
 
-        if ( allocations == null )
-        {
-          if ( plan.getResources().isEmpty() )
-            throw new IOException( "Allocation results require the Unassigned resource" );
-          var resources = new ArrayList<Resource>();
-          resources.add( plan.getResource( 0 ) );
-          for ( int id = 1; id < plan.getResources().size(); id++ )
-            if ( !plan.getResource( id ).isBlank() )
-              resources.add( plan.getResource( id ) );
-          var tasks = new ArrayList<Task>();
-          for ( int id = 1; id < seen.length; id++ )
-            if ( !plan.getTask( id ).isBlank() && !hierarchy.hasChildren( id ) )
-              tasks.add( plan.getTask( id ) );
-          allocations = stale ? AllocationStore.Builder.forRetainedResults( tasks, resources )
-              : new AllocationStore.Builder( tasks, resources );
-        }
-        readAllocation( plan, xml, allocations, hierarchy );
+    String outcomeText = attribute( xml, XmlLabels.XML_OUTCOME );
+    String reason = attribute( xml, XmlLabels.XML_REASON );
+    ScheduleOutcome outcome;
+    if ( ScheduleOutcome.COMPLETE.name().equals( outcomeText ) && reason == null )
+      outcome = ScheduleOutcome.COMPLETE;
+    else if ( ScheduleOutcome.PARTIAL.name().equals( outcomeText ) && reason != null && !reason.isBlank() )
+      outcome = ScheduleOutcome.PARTIAL;
+    else
+    {
+      discard( xml, report, XmlLabels.XML_OUTCOME, "Invalid schedule outcome or partial reason: " + reason );
+      return null;
+    }
+
+    var freshness = SavedAttribute.of( xml, attribute( xml, XmlLabels.XML_OUT_OF_DATE ) );
+    if ( !isBoolean( freshness.value() ) )
+    {
+      discard( xml, report, XmlLabels.XML_OUT_OF_DATE, "Invalid schedule result freshness" );
+      return null;
+    }
+
+    var results = new XmlScheduleResults( plan, report, version, freshness, outcome, reason, resourceRecovery,
+        outline );
+    String measurement = attribute( xml, XmlLabels.XML_ALLOCATIONS_MEASURED );
+    results.m_measured = Boolean.parseBoolean( measurement );
+    if ( !isBoolean( measurement ) )
+      results.discardAllocations( SavedAttribute.of( xml, measurement ), null, XmlLabels.XML_ALLOCATIONS_MEASURED,
+          "Invalid allocation measurement status" );
+
+    results.reportUnsupportedAttributes( xml, null, HEADER_FIELDS );
+    return results;
+  }
+
+  /****************************************** isBoolean ******************************************/
+  private static boolean isBoolean( String text )
+  {
+    // accept only the values written by the version 3 codec
+    return "true".equals( text ) || "false".equals( text );
+  }
+
+  /******************************************* discard *******************************************/
+  private static void discard( XMLStreamReader xml, PlanLoadReport report, String field, String reason )
+      throws XMLStreamException
+  {
+    // skip an unusable cache while still checking its XML structure
+    report.record( xml.getLocation(), XmlLabels.XML_SCHEDULE_RESULTS, null, field, attribute( xml, field ), reason,
+        "Opened the plan without the saved schedule" );
+    XmlTraversal.skipElement( xml );
+  }
+
+  /****************************************** readRecords ****************************************/
+  void readRecords( XMLStreamReader xml ) throws XMLStreamException
+  {
+    // stage task and allocation records at their closing tags
+    String namespace = xml.getNamespaceURI();
+    boolean allocationStarted = false;
+    while ( xml.hasNext() )
+    {
+      xml.next();
+      if ( xml.isEndElement() )
+        return;
+      if ( !xml.isStartElement() )
+      {
+        m_report.unexpectedText( xml, XmlLabels.XML_SCHEDULE_RESULTS, null );
         continue;
       }
-      if ( !XmlLabels.XML_TASK_RESULT.equals( element ) || allocations != null )
-        throw new IOException( "Unexpected schedule result element " + xml.getLocalName() );
-      int row = Integer.parseInt( attribute( xml, XmlLabels.XML_ID ) );
-      if ( row < 0 || row >= seen.length || seen[row] || row != 0 && plan.getTask( row ).isBlank() )
-        throw new IOException( "Invalid or duplicated scheduled task id " + row );
 
-      readTask( plan, xml, row, hierarchy, stale, complete, emptyProject );
-      seen[row] = true;
-      if ( xml.nextTag() != XMLStreamConstants.END_ELEMENT )
-        throw new IOException( "Task result must have no nested elements" );
+      if ( XmlTraversal.skipForeignElement( xml, namespace, m_report, XmlLabels.XML_SCHEDULE_RESULTS, null ) )
+        continue;
+      String element = xml.getLocalName();
+      if ( XmlLabels.XML_TASK_RESULT.equals( element ) )
+      {
+        if ( allocationStarted && m_measured )
+          discardAllocations( SavedAttribute.of( xml, attribute( xml, XmlLabels.XML_ID ) ), null, element,
+              "Task results must precede allocation rows" );
+        readTaskRecord( xml );
+      }
+      else if ( XmlLabels.XML_ALLOCATION.equals( element ) )
+      {
+        // after the first table failure, scan the remaining rows for XML syntax only
+        if ( m_measured )
+          readAllocationRecord( xml );
+        else
+        {
+          if ( !allocationStarted )
+            discardAllocations( SavedAttribute.of( xml, describeAttributes( xml ) ), null, element,
+                "Allocation rows require measured results" );
+          XmlTraversal.skipElement( xml );
+        }
+        allocationStarted = true;
+      }
+      else
+      {
+        m_report.unsupportedElement( xml, XmlLabels.XML_SCHEDULE_RESULTS, null );
+        XmlTraversal.skipElement( xml );
+      }
     }
-    for ( int row = 0; row < seen.length; row++ )
-      if ( !seen[row] && ( row == 0 || !plan.getTask( row ).isBlank() ) )
-        throw new IOException( "Missing schedule result for task " + row );
+    throw new XMLStreamException( "Failed to find end of schedule results", xml.getLocation() );
+  }
 
-    // restore cached results without rerunning admission against possibly edited inputs
-    if ( allocations != null )
-      plan.setAllocations( allocations.build() );
-    else if ( measured )
-      plan.setAllocations( AllocationStore.empty() );
-    plan.setScheduleOutcome( outcome, reason );
-    if ( stale )
-      plan.markScheduleOutOfDate();
+  /**************************************** readTaskRecord ***************************************/
+  private void readTaskRecord( XMLStreamReader xml ) throws XMLStreamException
+  {
+    // isolate invalid or ambiguous result rows without installing any task fields
+    var id = SavedAttribute.of( xml, attribute( xml, XmlLabels.XML_ID ) );
+    int row = -1;
+    boolean knownRow = false;
+    TaskResult result;
+    try
+    {
+      row = Integer.parseInt( id.value() );
+      if ( row < 0 || row >= m_results.length )
+        throw new IOException( "Invalid scheduled task id " + row );
+      if ( m_outline.excludedRows().get( row ) )
+        throw new IOException( "Scheduled task " + row + " was excluded from the recovered outline" );
+      if ( row != 0 && m_plan.getTask( row ).isBlank() )
+        throw new IOException( "Invalid scheduled task id " + row );
+      knownRow = true;
+      if ( m_resultIds[row] != null )
+        throw new IOException( "Duplicated scheduled task id " + row + "; first occurrence at line "
+            + m_resultIds[row].line() + ", column " + m_resultIds[row].column() );
+
+      if ( row != 0 && m_outline.incompleteAncestors().get( row ) && !m_hierarchy.hasChildren( row ) )
+        throw new IOException( "Saved outline role is uncertain for task " + row );
+      result = readTask( xml, row );
+      result.validateIntrinsic( row );
+    }
+    catch ( IOException | IllegalArgumentException | DateTimeException | ArithmeticException failure )
+    {
+      var saved = SavedAttribute.of( xml, describeAttributes( xml ) );
+      XmlTraversal.skipElement( xml );
+      // an unfinished duplicate cannot invalidate an earlier complete result
+      if ( knownRow )
+      {
+        if ( m_resultIds[row] == null )
+          m_resultIds[row] = id;
+        m_results[row] = null;
+      }
+      rejectTask( saved, id.value(), failure.getMessage() );
+      return;
+    }
+
+    reportUnsupportedAttributes( xml, id.value(), TASK_FIELDS );
+    boolean empty = XmlTraversal.readEmptyRecord( xml );
+    m_resultIds[row] = id;
+    if ( empty )
+      m_results[row] = result;
+    else
+      rejectTask( id, id.value(), "Task result must have no nested content" );
+  }
+
+  /****************************************** rejectTask *****************************************/
+  private void rejectTask( SavedAttribute saved, String id, String reason )
+  {
+    // track task result loss independently of any damage to the allocation table
+    m_resultLost = true;
+    m_report.record( saved, XmlLabels.XML_SCHEDULE_RESULTS, id, XmlLabels.XML_TASK_RESULT, reason,
+        "Omitted the task result" );
+  }
+
+  /*************************************** readAllocationRecord **********************************/
+  private void readAllocationRecord( XMLStreamReader xml ) throws XMLStreamException
+  {
+    // keep one primitive builder, discarding the whole table if any allocation is unreliable
+    var savedId = SavedAttribute.of( xml, attribute( xml, XmlLabels.XML_TASK_ID ) );
+    AllocationRow row;
+    try
+    {
+      row = readAllocation( xml );
+    }
+    catch ( IOException | IllegalArgumentException failure )
+    {
+      var saved = SavedAttribute.of( xml, describeAttributes( xml ) );
+      int resource = savedResourceId( xml );
+      XmlTraversal.skipElement( xml );
+      m_repairedResourceUsed |= m_resourceRecovery.excludedRows().contains( resource )
+          || resource >= 0 && resource < m_plan.getResources().size()
+              && m_resourceRecovery.changedResources().contains( m_plan.getResource( resource ) );
+      discardAllocations( saved, savedId.value(), XmlLabels.XML_ALLOCATION, failure.getMessage() );
+      return;
+    }
+
+    if ( !XmlTraversal.readEmptyRecord( xml ) )
+    {
+      discardAllocations( savedId, savedId.value(), XmlLabels.XML_ALLOCATION,
+          "Allocation must have no nested content" );
+      return;
+    }
+
+    try
+    {
+      if ( m_allocations == null )
+        m_allocations = allocationBuilder();
+      var resource = m_plan.getResource( row.resource() );
+      m_repairedResourceUsed |= m_resourceRecovery.changedResources().contains( resource );
+      m_allocations.addInterval( m_plan.getTask( row.task() ), resource, row.start(), row.end(), row.quantity(),
+          row.workMillis(), row.workDays() );
+      if ( row.resource() == 0 )
+        m_unassignedRows.putIfAbsent( row.task(), savedId );
+    }
+    catch ( IOException | IllegalArgumentException failure )
+    {
+      var saved = new SavedAttribute( row.toString(), savedId.line(), savedId.column() );
+      discardAllocations( saved, savedId.value(), XmlLabels.XML_ALLOCATION, failure.getMessage() );
+    }
+  }
+
+  /**************************************** savedResourceId ***************************************/
+  private static int savedResourceId( XMLStreamReader xml )
+  {
+    // recognise the resource of a rejected allocation when the ID itself can still be decoded
+    try
+    {
+      return Integer.parseInt( attribute( xml, XmlLabels.XML_RESOURCE_ID ) );
+    }
+    catch ( NumberFormatException failure )
+    {
+      return -1;
+    }
+  }
+
+  /**************************************** allocationBuilder ************************************/
+  private AllocationStore.Builder allocationBuilder() throws IOException
+  {
+    // bind final row identities, leaving the check against current assignments until freshness is resolved
+    if ( m_plan.getResources().isEmpty() )
+      throw new IOException( "Allocation results require the Unassigned resource" );
+    var resources = new ArrayList<Resource>();
+    resources.add( m_plan.getResource( 0 ) );
+    for ( int id = 1; id < m_plan.getResources().size(); id++ )
+      if ( !m_plan.getResource( id ).isBlank() )
+        resources.add( m_plan.getResource( id ) );
+
+    var tasks = new ArrayList<Task>();
+    for ( int id = 1; id < m_results.length; id++ )
+      if ( !m_plan.getTask( id ).isBlank() && !m_hierarchy.hasChildren( id ) )
+        tasks.add( m_plan.getTask( id ) );
+    return AllocationStore.Builder.forRetainedResults( tasks, resources );
   }
 
   /**************************************** readAllocation ****************************************/
-  private static void readAllocation( Plan plan, XMLStreamReader xml, AllocationStore.Builder allocations,
-      TaskHierarchy hierarchy ) throws IOException, XMLStreamException
+  private AllocationRow readAllocation( XMLStreamReader xml ) throws IOException
   {
-    // bind saved ids directly and retain endpoints and credits without applying a calendar
+    // decode and check participant IDs before the allocation is committed to the builder
     if ( xml.getAttributeCount() != 7 )
       throw new IOException( "Allocation row requires seven attributes" );
 
     int task = Integer.parseInt( attribute( xml, XmlLabels.XML_TASK_ID ) );
     int resource = Integer.parseInt( attribute( xml, XmlLabels.XML_RESOURCE_ID ) );
-    if ( task <= 0 || task >= plan.getTasks().size() || plan.getTask( task ).isBlank() )
+    if ( task <= 0 || task >= m_results.length || m_plan.getTask( task ).isBlank() )
       throw new IOException( "Invalid allocation task id " + task );
-    if ( hierarchy.hasChildren( task ) )
+    if ( m_hierarchy.hasChildren( task ) )
       throw new IOException( "Allocation cannot refer to summary task " + task );
-    if ( resource < 0 || resource >= plan.getResources().size()
-        || resource != 0 && plan.getResource( resource ).isBlank() )
+    if ( resource < 0 || resource >= m_plan.getResources().size()
+        || resource != 0 && m_plan.getResource( resource ).isBlank() )
       throw new IOException( "Invalid allocation resource id " + resource );
-
     long start = Long.parseLong( attribute( xml, XmlLabels.XML_START_MILLIS ) );
     long end = Long.parseLong( attribute( xml, XmlLabels.XML_END_MILLIS ) );
     double quantity = allocationDecimal( xml, XmlLabels.XML_QUANTITY );
     double workMillis = allocationDecimal( xml, XmlLabels.XML_WORK_MILLIS );
     double workDays = allocationDecimal( xml, XmlLabels.XML_WORK_DAYS );
-    allocations.addInterval( plan.getTask( task ), plan.getResource( resource ), start, end, quantity, workMillis,
-        workDays );
-    if ( xml.nextTag() != XMLStreamConstants.END_ELEMENT )
-      throw new IOException( "Allocation must have no nested elements" );
+    return new AllocationRow( task, resource, start, end, quantity, workMillis, workDays );
+  }
+
+  /************************************** discardAllocations *************************************/
+  private void discardAllocations( SavedAttribute saved, String id, String field, String reason )
+  {
+    // release buffered rows and preserve the unknown-measurement state
+    m_allocations = null;
+    m_measured = false;
+    m_report.record( saved, XmlLabels.XML_SCHEDULE_RESULTS, id, field, reason, "Marked allocations unavailable" );
+  }
+
+  /*************************************** describeAttributes ************************************/
+  private static String describeAttributes( XMLStreamReader xml )
+  {
+    // capture the original fields only for a row that is being reported
+    var fields = new StringBuilder();
+    for ( int i = 0; i < xml.getAttributeCount(); i++ )
+    {
+      if ( i != 0 )
+        fields.append( ", " );
+      fields.append( xml.getAttributeLocalName( i ) ).append( '=' ).append( xml.getAttributeValue( i ) );
+    }
+    return fields.toString();
+  }
+
+  /*********************************** reportUnsupportedAttributes *******************************/
+  private void reportUnsupportedAttributes( XMLStreamReader xml, String recordId, Set<String> supported )
+  {
+    // report fields that the current cache format cannot retain
+    for ( int i = 0; i < xml.getAttributeCount(); i++ )
+    {
+      String name = xml.getAttributeLocalName( i );
+      if ( xml.getAttributeNamespace( i ) != null || !supported.contains( name ) )
+        m_report.unsupportedAttribute( xml, XmlLabels.XML_SCHEDULE_RESULTS, recordId, name,
+            xml.getAttributeValue( i ) );
+    }
   }
 
   /*************************************** allocationDecimal *************************************/
@@ -321,10 +587,9 @@ final class XmlScheduleResults
   }
 
   /******************************************* readTask ******************************************/
-  private static void readTask( Plan plan, XMLStreamReader xml, int row, TaskHierarchy hierarchy, boolean stale,
-      boolean complete, boolean emptyProject ) throws IOException
+  private static TaskResult readTask( XMLStreamReader xml, int row ) throws IOException
   {
-    // read and install cached dates, quantities and warnings for one task
+    // decode cached dates, quantities and warnings for one task
     var timing = new TaskTiming( date( xml, XmlLabels.XML_START ), date( xml, XmlLabels.XML_END ),
         attribute( xml, XmlLabels.XML_START_STATUS ), attribute( xml, XmlLabels.XML_END_STATUS ),
         date( xml, XmlLabels.XML_ROUNDED_END ) );
@@ -339,105 +604,132 @@ final class XmlScheduleResults
         if ( !warnings.add( TaskWarning.valueOf( code ) ) )
           throw new IOException( "Duplicate scheduling warning for task " + row );
 
-    Task task = plan.getTask( row );
-    boolean summary = row == 0 || hierarchy.hasChildren( row );
-    validateResult( task, row, summary, stale, complete, emptyProject, timing, values );
-
-    // only stale results may have fixed dates that differ from the current inputs
-    plan.getTasks().setScheduledTiming( row, hierarchy, timing, stale );
-    task.setCalculatedValues( values );
-    task.setWarnings( warnings );
+    return new TaskResult( timing, values, warnings );
   }
 
-  /**************************************** validateResult ***************************************/
-  private static void validateResult( Task task, int row, boolean summary, boolean stale, boolean complete,
-      boolean emptyProject, TaskTiming timing, TaskCalculatedValues values ) throws IOException
+  /******************************************* publish *******************************************/
+  void publish( boolean recoveredInputs, boolean incompleteSection )
   {
-    // validate a fresh attempt against its inputs while allowing edits alongside retained stale results
-    if ( stale )
-      return;
-
-    if ( !summary && task.getTaskType().hasFixedWork() )
+    // check current inputs only after their recovery decisions are known
+    if ( incompleteSection )
     {
-      TimeSpan target = (TimeSpan) task.getValue( Task.FIELD.Work.ordinal() );
-      if ( target == null )
-        throw new IOException( "Missing work target for scheduled task " + row );
-      if ( target.getUnit() != Unit.SECONDS && target.getUnit() != Unit.MINUTES && target.getUnit() != Unit.HOURS
-          && target.getUnit() != Unit.DAYS )
-        throw new IOException( "Invalid work target unit for scheduled task " + row );
+      m_resultLost = true;
+      m_measured = false;
+      m_allocations = null;
+    }
+    recoveredInputs |= m_repairedResourceUsed;
+    boolean savedStale = Boolean.parseBoolean( m_freshness.value() );
+    boolean stale = savedStale || recoveredInputs;
+    boolean complete = m_outcome == ScheduleOutcome.COMPLETE;
+    boolean emptyProject = !m_hierarchy.hasChildren( 0 );
+    var missingInSubtree = (BitSet) m_outline.incompleteAncestors().clone();
+    int usable = 0;
+    for ( int row = 0; row < m_results.length; row++ )
+    {
+      Task task = m_plan.getTask( row );
+      if ( row != 0 && task.isBlank() )
+        continue;
+      TaskResult result = m_results[row];
+      if ( result == null )
+      {
+        if ( m_resultIds[row] == null )
+          rejectTask( new SavedAttribute( null, m_version.line(), m_version.column() ), Integer.toString( row ),
+              "Missing schedule result for task " + row );
+      }
+      else if ( !stale )
+        try
+        {
+          result.validateAgainstInputs( task, row, row == 0 || m_hierarchy.hasChildren( row ), complete, emptyProject );
+        }
+        catch ( IllegalArgumentException failure )
+        {
+          rejectTask( m_resultIds[row], Integer.toString( row ), failure.getMessage() );
+          m_results[row] = null;
+        }
+
+      if ( m_results[row] == null )
+        missingInSubtree.set( row );
+      else
+        usable++;
     }
 
-    if ( complete )
-      validateComplete( task, row, summary, emptyProject, timing, values );
-    else
+    if ( usable == 0 )
     {
-      validatePartialDates( row, timing );
-      if ( values.getDuration() != null )
-        validateDuration( task, row, summary, timing, values );
-    }
-  }
-
-  /************************************* validatePartialDates ************************************/
-  private static void validatePartialDates( int row, TaskTiming timing ) throws IOException
-  {
-    // validate partial dates while allowing a known normal finish after rounding fails
-    if ( timing.getRoundedEnd() != null && timing.getEndStatus() != null )
-      throw new IOException( "Rounded finish conflicts with end status for scheduled task " + row );
-
-    DateTime start = timing.getStart();
-    DateTime finish = timing.getEnd();
-    // preserve compatibility with older project results while requiring a valid start on outlined rows
-    if ( row != 0 && timing.getRoundedEnd() != null && ( start == null || timing.getStartStatus() != null ) )
-      throw new IOException( "Rounded finish requires a validated start for scheduled task " + row );
-
-    // compare only validated dates since an entered date can still be shown with a conflict
-    if ( start != null && finish != null && timing.getStartStatus() == null && timing.getEndStatus() == null
-        && start.toSerialMilliseconds() > finish.toSerialMilliseconds() )
-      throw new IOException( "Finish precedes start for scheduled task " + row );
-  }
-
-  /*************************************** validateComplete **************************************/
-  private static void validateComplete( Task task, int row, boolean summary, boolean emptyProject, TaskTiming timing,
-      TaskCalculatedValues values ) throws IOException
-  {
-    // require the dates and quantities expected for a complete result
-    if ( values.getWorkMillis() == null || values.getWorkDays() == null )
-      throw new IOException( "Missing calculated work for scheduled task " + row );
-    if ( emptyProject )
-    {
-      // an empty calculation can complete without producing any project dates
-      if ( timing.getStart() != null || timing.getEnd() != null || timing.getRoundedEnd() != null )
-        throw new IOException( "Empty project cannot have scheduled dates" );
-      if ( values.getDuration() != null )
-        throw new IOException( "Empty project cannot have a calculated duration" );
+      m_report.record( m_version, XmlLabels.XML_SCHEDULE_RESULTS, null, XmlLabels.XML_VERSION,
+          "No trustworthy task results were found", "Opened the plan without the saved schedule" );
       return;
     }
 
-    validateDuration( task, row, summary, timing, values );
+    ScheduleOutcome outcome = m_outcome;
+    String reason = m_reason;
+    var results = new IdentityHashMap<Task, TaskResult>();
+    if ( m_resultLost )
+    {
+      stale = true;
+      outcome = ScheduleOutcome.PARTIAL;
+      reason = incompleteSection ? "The saved schedule results section was incomplete"
+          : "Some saved task results could not be restored";
+      var savedOutcome = new SavedAttribute( m_outcome.name(), m_version.line(), m_version.column() );
+      m_report.record( savedOutcome, XmlLabels.XML_SCHEDULE_RESULTS, null, XmlLabels.XML_OUTCOME, reason,
+          "Kept valid timings as an out-of-date partial schedule and marked allocations unavailable" );
+      m_measured = false;
+      m_allocations = null;
+
+      // propagate missing descendants up the outline once, so independent summaries keep their totals
+      for ( int row = m_results.length - 1; row > 0; row-- )
+        if ( missingInSubtree.get( row ) )
+          missingInSubtree.set( m_hierarchy.getParentIndex( row ) );
+    }
+    else if ( recoveredInputs && !savedStale )
+      m_report.record( m_freshness, XmlLabels.XML_SCHEDULE_RESULTS, null, XmlLabels.XML_OUT_OF_DATE,
+          "Scheduling inputs were repaired while loading", "Kept the saved schedule and marked it out of date" );
+
+    for ( int row = 0; row < m_results.length; row++ )
+    {
+      Task task = m_plan.getTask( row );
+      if ( row != 0 && task.isBlank() )
+        continue;
+      TaskResult result = m_results[row];
+      if ( result == null )
+        result = new TaskResult( new TaskTiming(), TaskCalculatedValues.empty(), Set.of() );
+      else if ( missingInSubtree.get( row ) )
+      {
+        // keep the saved dates and deadline warning, but omit measurements based on incomplete descendants
+        var warnings = EnumSet.noneOf( TaskWarning.class );
+        warnings.addAll( result.warnings() );
+        warnings.remove( TaskWarning.ZERO_WORK );
+        result = new TaskResult( result.timing(), TaskCalculatedValues.empty(), warnings );
+      }
+      results.put( task, result );
+    }
+
+    var allocations = finishAllocations( stale );
+    m_plan.publishSchedule( results, allocations, m_measured, outcome, reason, stale );
   }
 
-  /*************************************** validateDuration ***************************************/
-  private static void validateDuration( Task task, int row, boolean summary, TaskTiming timing,
-      TaskCalculatedValues values ) throws IOException
+  /************************************** finishAllocations **************************************/
+  private AllocationStore finishAllocations( boolean stale )
   {
-    // a duration requires a validated span and the unit used by the scheduling calculation
-    if ( timing.getStart() == null || timing.getRoundedEnd() == null || timing.getStartStatus() != null
-        || timing.getEndStatus() != null
-        || timing.getStart().toSerialMilliseconds() > timing.getEnd().toSerialMilliseconds() )
-      throw new IOException( "Incomplete dates for scheduled task " + row );
-
-    // fixed periods, fixed work and summaries measure equivalent days independently of a duration target
-    TaskType type = task.getTaskType();
-    Unit unit = summary || type == TaskType.FIXED_PERIOD || type.hasFixedWork() ? Unit.DAYS
-        : ( (TimeSpan) task.getValue( Task.FIELD.Duration.ordinal() ) ).getUnit();
-    // elapsed tasks can have complete dates while their calculated duration is unavailable in this format
-    Unit expected = switch ( unit )
-    {
-      case SECONDS, MINUTES, HOURS, DAYS -> unit;
-      case WEEKS, MONTHS, YEARS -> null;
-    };
-    if ( values.getDurationUnit() != expected )
-      throw new IOException( "Invalid calculated duration for scheduled task " + row );
+    // finalise the entire table only when the result still has trustworthy participant bindings
+    if ( !stale && m_allocations != null )
+      for ( var entry : m_unassignedRows.entrySet() )
+        if ( m_plan.getTask( entry.getKey() ).getValue( Task.FIELD.Resources.ordinal() ) != null )
+        {
+          var saved = entry.getValue();
+          discardAllocations( saved, saved.value(), XmlLabels.XML_ALLOCATION,
+              "Unassigned capacity requires an unassigned task" );
+          break;
+        }
+    if ( m_allocations != null )
+      try
+      {
+        return m_allocations.build();
+      }
+      catch ( IllegalArgumentException failure )
+      {
+        discardAllocations( m_version, null, XmlLabels.XML_ALLOCATION, failure.getMessage() );
+      }
+    return AllocationStore.empty();
   }
 
   /******************************************* attribute *****************************************/

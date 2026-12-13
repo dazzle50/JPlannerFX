@@ -347,7 +347,7 @@ final class TaskDateCalculation
     private final WorkTotal m_work = new WorkTotal(); // sum of the available child work credits
 
     /****************************************** addChild *******************************************/
-    private void addChild( Schedule.TaskResult child, boolean workComplete, boolean hasAllocationRows )
+    private void addChild( TaskResult child, boolean workComplete, boolean hasAllocationRows )
     {
       // combine the child's validated boundaries and available work credits
       TaskTiming timing = child.timing();
@@ -1705,13 +1705,6 @@ final class TaskDateCalculation
     return m_orderedTasks.size();
   }
 
-  /****************************************** getHierarchy ***************************************/
-  TaskHierarchy getHierarchy()
-  {
-    // return the outline snapshot captured during preflight for publishing timing
-    return m_hierarchy;
-  }
-
   /***************************************** admitDates ******************************************/
   AdmittedCalculation<TaskTiming> admitDates( DateTime limit )
   {
@@ -1720,14 +1713,14 @@ final class TaskDateCalculation
   }
 
   /**************************************** admitResults *****************************************/
-  AdmittedCalculation<Schedule.TaskResult> admitResults( DateTime limit )
+  AdmittedCalculation<TaskResult> admitResults( DateTime limit )
   {
     // admit staging of dates, quantities and warnings for ordinary tasks
     return admit( limit, true, 0, this::calculateTaskResult );
   }
 
   /************************************ admitResultsWithProject **********************************/
-  AdmittedCalculation<Schedule.TaskResult> admitResultsWithProject( DateTime limit )
+  AdmittedCalculation<TaskResult> admitResultsWithProject( DateTime limit )
   {
     // admit leaf results and budget duration measurement for each included summary and the project
 
@@ -2349,7 +2342,7 @@ final class TaskDateCalculation
   }
 
   /************************************* calculateTaskResult *************************************/
-  private Schedule.TaskResult calculateTaskResult( TaskState state )
+  private TaskResult calculateTaskResult( TaskState state )
   {
     // combine staged timing with any measurable duration, work and warnings
     DateTime start = state.m_timing.getStart();
@@ -2399,7 +2392,7 @@ final class TaskDateCalculation
     }
     var values = new TaskCalculatedValues( duration, duration == null ? null : unit, workMillis, workDays );
     Double workForWarnings = state.m_measuredResources == state.m_resourceSearches ? workMillis : null;
-    return new Schedule.TaskResult( state.m_timing, values, calculateWarnings( state.m_startValidated ? start : null,
+    return new TaskResult( state.m_timing, values, calculateWarnings( state.m_startValidated ? start : null,
         normalFinish, finish, state.m_deadline, workForWarnings ) );
   }
 
@@ -2782,7 +2775,7 @@ final class TaskDateCalculation
   }
 
   /**************************************** stagePlanResults *************************************/
-  StagedResults<Schedule.TaskResult> stagePlanResults( AdmittedCalculation<Schedule.TaskResult> admission )
+  StagedResults<TaskResult> stagePlanResults( AdmittedCalculation<TaskResult> admission )
   {
     // stage each leaf and summary under its original identity, with no changes to the plan
     var staged = admission.calculate();
@@ -2819,8 +2812,8 @@ final class TaskDateCalculation
   }
 
   /************************************* calculateSummaryResult **********************************/
-  private Schedule.TaskResult calculateSummaryResult( SummaryRollup rollup, String label, DateTime limit,
-      TimeSpan rounding, DateTime deadline, boolean emptyProject )
+  private TaskResult calculateSummaryResult( SummaryRollup rollup, String label, DateTime limit, TimeSpan rounding,
+      DateTime deadline, boolean emptyProject )
   {
     // derive the summary dates, calculated quantities and warnings from its validated child results
     DateTime start = rollup.m_missingStart ? null : rollup.m_start;
@@ -2866,7 +2859,7 @@ final class TaskDateCalculation
     var values = new TaskCalculatedValues( duration, duration == null ? null : Unit.DAYS,
         workAvailable ? rollup.m_work.m_millis : null, workAvailable ? rollup.m_work.m_days : null );
     var timing = new TaskTiming( start, normalFinish, startStatus, endStatus, finish );
-    return new Schedule.TaskResult( timing, values, calculateWarnings( start, normalFinish, finish, deadline,
+    return new TaskResult( timing, values, calculateWarnings( start, normalFinish, finish, deadline,
         rollup.m_missingWork ? null : rollup.m_work.m_millis ) );
   }
 

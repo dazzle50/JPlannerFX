@@ -52,6 +52,7 @@ public class XmlLabels
 
   // 'calendar' labels
   public static final String XML_CALENDAR             = "calendar";
+  public static final String XML_CALENDAR_UNSET       = "calendar-unset";       // explicit absence of a default when calendars exist
   public static final String XML_ID                   = "id";
   public static final String XML_NAME                 = "name";
   public static final String XML_ANCHOR               = "anchor";

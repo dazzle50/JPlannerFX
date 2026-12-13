@@ -18,11 +18,14 @@
 
 package rjc.jplanner.gui;
 
+import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.beans.property.ReadOnlyObjectWrapper;
 import rjc.jplanner.gui.calendars.CalendarsData;
 import rjc.jplanner.gui.days.DaysData;
 import rjc.jplanner.gui.resources.ResourcesData;
 import rjc.jplanner.gui.tasks.TasksData;
 import rjc.jplanner.plan.Plan;
+import rjc.jplanner.storage.PlanLoadResult;
 import rjc.table.signal.ObservableStatus;
 import rjc.table.undo.UndoStack;
 
@@ -37,18 +40,21 @@ import rjc.table.undo.UndoStack;
 public class PlanContext
 {
   // context main components
-  private Plan                   m_plan;
-  private final ObservableStatus m_status;
-  private final UndoStack        m_undoStack;
-  private final MainWindow       m_gui;
+  private Plan                                        m_plan;
+  private final ObservableStatus                      m_status;
+  private final UndoStack                             m_undoStack;
+  private final MainWindow                            m_gui;
 
   // data wrappers for TableView data sources
-  private DaysData               m_dayData;
-  private CalendarsData          m_calendarData;
-  private ResourcesData          m_resourceData;
-  private TasksData              m_taskData;
-  private long                   m_savedScheduleRevision; // result revision captured by load or successful save
-  private long                   m_shownScheduleRevision; // last result revision shown in the views
+  private DaysData                                    m_dayData;
+  private CalendarsData                               m_calendarData;
+  private ResourcesData                               m_resourceData;
+  private TasksData                                   m_taskData;
+  private long                                        m_savedScheduleRevision;                          // result revision captured by load or successful save
+  private long                                        m_shownScheduleRevision;                          // last result revision shown in the views
+
+  private final ReadOnlyObjectWrapper<PlanLoadResult> m_recoveryReport = new ReadOnlyObjectWrapper<>(); // active plan report
+  private boolean                                     m_needsRecoveredCopy;                             // first save of repaired data is pending
 
   /**************************************** constructor ******************************************/
   public PlanContext( MainWindow gui )
@@ -73,8 +79,23 @@ public class PlanContext
   /**************************************** replacePlan ******************************************/
   public void replacePlan( Plan newPlan )
   {
+    // install a plan with no file recovery state
+    replacePlan( newPlan, null );
+  }
+
+  /*************************************** replaceLoadedPlan *************************************/
+  void replaceLoadedPlan( PlanLoadResult result )
+  {
+    // install the loaded plan and its provenance together
+    replacePlan( result.plan(), result );
+  }
+
+  /**************************************** replacePlan ******************************************/
+  private void replacePlan( Plan newPlan, PlanLoadResult result )
+  {
     // rebuild TableView data sources using plan sub-collections
     m_plan = newPlan;
+    m_needsRecoveredCopy = result != null && result.changedSavedData();
     m_savedScheduleRevision = newPlan.getScheduleRevision();
     m_shownScheduleRevision = m_savedScheduleRevision;
     m_dayData = new DaysData( m_plan.getDayTypes() );
@@ -89,6 +110,7 @@ public class PlanContext
     m_taskData.setUserData( this );
 
     // previous undo history and status no longer apply to the new plan
+    m_recoveryReport.set( result == null || result.diagnostics().isEmpty() ? null : result );
     m_undoStack.clear();
     m_status.clear();
     m_gui.rebuildTabs();
@@ -97,16 +119,31 @@ public class PlanContext
   /******************************************* isClean *******************************************/
   public boolean isClean()
   {
-    // check whether both the plan inputs and schedule results match the saved state
-    return m_undoStack.isClean() && m_savedScheduleRevision == m_plan.getScheduleRevision();
+    // check the recovered-copy state, input history and the saved schedule revision
+    return !m_needsRecoveredCopy && m_undoStack.isClean() && m_savedScheduleRevision == m_plan.getScheduleRevision();
   }
 
   /****************************************** markSaved ******************************************/
   public void markSaved()
   {
     // record the saved baseline for input history and retained schedule results
+    m_needsRecoveredCopy = false;
     m_savedScheduleRevision = m_plan.getScheduleRevision();
     m_undoStack.setClean();
+  }
+
+  /************************************* needsRecoveredCopy **************************************/
+  boolean needsRecoveredCopy()
+  {
+    // tell file actions when the first save needs a destination
+    return m_needsRecoveredCopy;
+  }
+
+  /************************************* recoveryReportProperty **********************************/
+  public ReadOnlyObjectProperty<PlanLoadResult> recoveryReportProperty()
+  {
+    // expose the report for the active plan without allowing callers to replace it
+    return m_recoveryReport.getReadOnlyProperty();
   }
 
   /************************************* refreshScheduleResults **********************************/

@@ -112,6 +112,9 @@ class GanttRenderer
   {
     // shade whole non-working days using the current project calendar and its exceptions
     Calendar calendar = m_plan.getDefaultCalendar();
+    if ( calendar == null )
+      return;
+
     Date date = m_scale.datetime( -1 ).getDate();
     int endEpoch = m_scale.datetime( width ).getDate().getEpochDay();
 

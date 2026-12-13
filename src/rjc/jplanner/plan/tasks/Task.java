@@ -116,16 +116,21 @@ public class Task
   public void setTiming( TaskTiming timing )
   {
     // publish calculated dates while preserving the task's fixed inputs
-    Objects.requireNonNull( timing, "timing" );
+    validateScheduledTiming( timing );
+    m_timing = timing;
+    m_retainedTiming = timing;
+  }
 
+  /************************************* validateScheduledTiming *********************************/
+  public void validateScheduledTiming( TaskTiming timing )
+  {
+    // check that a staged result can be applied without changing entered dates
+    Objects.requireNonNull( timing, "timing" );
     // scheduling must preserve entered dates; user edits and undo use setValue instead
     if ( m_type.hasFixedStart() && !Objects.equals( m_timing.getStart(), timing.getStart() ) )
       throw new IllegalArgumentException( "Scheduling cannot change an entered start" );
     if ( m_type.hasFixedEnd() && !Objects.equals( m_timing.getEnd(), timing.getEnd() ) )
       throw new IllegalArgumentException( "Scheduling cannot change an entered end" );
-
-    m_timing = timing;
-    m_retainedTiming = timing;
   }
 
   /*************************************** restoreStaleTiming ************************************/
@@ -452,6 +457,13 @@ public class Task
   public Predecessors getPredecessors()
   {
     return m_predecessors;
+  }
+
+  /*********************************** setLoadedPredecessors *************************************/
+  void setLoadedPredecessors( Predecessors predecessors )
+  {
+    // install links after the collection has validated the full graph
+    m_predecessors = predecessors;
   }
 
 }

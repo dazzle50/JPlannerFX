@@ -19,11 +19,18 @@
 package rjc.jplanner.plan.tasks;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.StringJoiner;
+import java.util.function.BiConsumer;
+import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
 
 import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.tasks.Dependency.DependencyType;
@@ -34,8 +41,10 @@ import rjc.jplanner.plan.tasks.Dependency.DependencyType;
 
 public class Predecessors
 {
-  private Dependency[]         m_dependencies;
-  private WeakReference<Tasks> m_weakTasks;   // weak reference to tasks for toString()
+  private static final Pattern WHITESPACE = Pattern.compile( "\\s+" ); // whitespace allowed within a link
+
+  private Dependency[]         m_dependencies;                         // dependencies in entry order
+  private WeakReference<Tasks> m_weakTasks;                            // weak reference to tasks for toString()
 
   /**************************************** constructor ******************************************/
   private Predecessors( Tasks tasks )
@@ -47,116 +56,139 @@ public class Predecessors
   /******************************************* parse *********************************************/
   public static Predecessors parse( String text, Tasks tasks )
   {
+    // validate edited predecessor text as a single field
+    return parse( text, tasks, row ->
+    {
+    }, null );
+  }
+
+  /******************************************* parse *********************************************/
+  public static Predecessors parse( String text, Tasks tasks, IntConsumer checkTarget,
+      BiConsumer<String, String> rejected )
+  {
+    // load links independently when a rejection handler is supplied
     if ( tasks == null )
       throw new IllegalArgumentException( "Tasks cannot be null when parsing predecessors" );
 
-    // no predecessor text is represented by null
     if ( text == null || text.isBlank() )
       return null;
 
-    // remove all whitespace before parsing
-    var parts = text.replaceAll( "\\s+", "" ).split( "," );
+    var parts = text.split( "," );
     var predecessors = new Predecessors( tasks );
     predecessors.m_dependencies = new Dependency[parts.length];
 
-    // duplicate predecessor tasks are not allowed, regardless of dependency type or lead/lag
+    // remember only valid links, so an invalid token cannot reserve its target
     var seenTasks = new HashSet<Task>();
+    var whitespace = WHITESPACE.matcher( "" );
     var count = 0;
 
     for ( var part : parts )
     {
-      // empty comma sections are ignored, e.g. "1FS,,2SS"
-      if ( part.isEmpty() )
+      var token = part.trim();
+      if ( token.isEmpty() )
         continue;
 
-      // predecessor starts task number, followed by optional dependency type and optional lead/lag, e.g. "1FS+2d"
-      var index = 0;
-      while ( index < part.length() && Character.isDigit( part.charAt( index ) ) )
-        index++;
-
-      if ( index == 0 )
-        throw new IllegalArgumentException( "Missing task number in predecessor: " + part );
-
-      var taskIndex = Integer.parseInt( part.substring( 0, index ) );
-      if ( taskIndex < 0 || taskIndex >= tasks.size() )
-        throw new IllegalArgumentException( "Invalid task number: " + taskIndex );
-
-      var task = tasks.get( taskIndex );
-      if ( task.isBlank() )
-        throw new IllegalArgumentException( "Task " + taskIndex + " is blank" );
-      if ( !seenTasks.add( task ) )
-        throw new IllegalArgumentException( "Duplicate predecessor task: " + taskIndex );
-
-      // dependency type is optional, case-insensitive and defaults to finish-start
-      DependencyType type = DependencyType.FS;
-      var cut = part.substring( index );
-      for ( var possibleType : DependencyType.values() )
-        if ( cut.toUpperCase().startsWith( possibleType.name() ) )
-        {
-          type = possibleType;
-          cut = cut.substring( possibleType.name().length() );
-          break;
-        }
-
-      // check for incomplete dependency type
-      if ( !cut.isEmpty() )
+      try
       {
-        char first = cut.charAt( 0 );
-        if ( first == 'S' || first == 'F' || first == 's' || first == 'f' )
-          throw new IllegalArgumentException( "Incomplete dependency type in predecessor: " + part );
+        var partText = whitespace.reset( token ).replaceAll( "" );
+        var rowEnd = 0;
+        while ( rowEnd < partText.length() && Character.isDigit( partText.charAt( rowEnd ) ) )
+          rowEnd++;
+
+        if ( rowEnd == 0 )
+          throw new IllegalArgumentException( "Missing task number in predecessor: " + partText );
+
+        int row = Integer.parseInt( partText, 0, rowEnd, 10 );
+        if ( row >= tasks.size() )
+          throw new IllegalArgumentException( "Invalid task number: " + row );
+        checkTarget.accept( row );
+        var task = tasks.get( row );
+        if ( task.isBlank() )
+          throw new IllegalArgumentException( "Task " + row + " is blank" );
+        var dependency = parseDependency( partText, rowEnd, task );
+        if ( !seenTasks.add( task ) )
+          throw new IllegalArgumentException( "Duplicate predecessor task: " + row );
+        predecessors.m_dependencies[count++] = dependency;
       }
-
-      // lead/lag is optional and defaults to zero days, but if present must be a signed decimal number followed by a valid time unit character
-      var num = 0.0;
-      var unit = TimeSpan.Unit.DAYS;
-
-      // check for lead/lag sign, which must be present if there is any lead/lag text
-      if ( !cut.isEmpty() )
+      catch ( IllegalArgumentException failure )
       {
-        var sign = cut.charAt( 0 );
-        if ( sign != '+' && sign != '-' )
-          throw new IllegalArgumentException( "Missing lead/lag number sign: " + part );
+        if ( rejected == null )
+          throw failure;
+        rejected.accept( token, failure.getMessage() );
       }
-
-      // if there is lead/lag text, parse it and check for valid format, e.g. "+2d" or "-0.5w"
-      if ( cut.length() > 1 )
-      {
-        // read the signed decimal number, leaving the final character as the unit
-        index = 1;
-        while ( index < cut.length() && ( Character.isDigit( cut.charAt( index ) ) || cut.charAt( index ) == '.' ) )
-          index++;
-
-        if ( index == 1 )
-          throw new IllegalArgumentException( "Invalid lead/lag number in predecessor: " + part );
-
-        // accept "+." and "-." as zero, matching the existing permissive decimal parsing style
-        if ( index == 2 && cut.charAt( 1 ) == '.' )
-        {
-          cut = cut.charAt( 0 ) + "0" + cut.substring( 1 );
-          index++;
-        }
-
-        if ( index >= cut.length() )
-          throw new IllegalArgumentException( "Missing lead/lag units in predecessor: " + part );
-
-        num = Double.parseDouble( cut.substring( 0, index ) );
-        unit = TimeSpan.Unit.fromChar( cut.charAt( index ) );
-        if ( unit == null || index + 1 != cut.length() )
-          throw new IllegalArgumentException( "Invalid lead/lag units in predecessor: " + part );
-      }
-
-      // dependency stores lead/lag as hundredths of a unit
-      predecessors.m_dependencies[count++] = new Dependency( task, type, (int) Math.round( num * 100 ), unit );
     }
 
     if ( count == 0 )
       return null;
 
-    // trim skipped empty comma sections from the backing array
+    // trim skipped tokens from the backing array
     if ( count < predecessors.m_dependencies.length )
       predecessors.m_dependencies = Arrays.copyOf( predecessors.m_dependencies, count );
 
     return predecessors;
+  }
+
+  /*************************************** parseDependency ***************************************/
+  private static Dependency parseDependency( String part, int index, Task task )
+  {
+    // read the optional dependency type and signed lag using the task editor's syntax
+    DependencyType type = DependencyType.FS;
+    if ( index + 1 < part.length() )
+    {
+      char first = Character.toUpperCase( part.charAt( index ) );
+      char second = Character.toUpperCase( part.charAt( index + 1 ) );
+      if ( ( first == 'S' || first == 'F' ) && ( second == 'S' || second == 'F' ) )
+      {
+        type = first == 'S' ? ( second == 'S' ? DependencyType.SS : DependencyType.SF )
+            : ( second == 'S' ? DependencyType.FS : DependencyType.FF );
+        index += 2;
+      }
+    }
+
+    if ( index == part.length() )
+      return new Dependency( task, type, 0, TimeSpan.Unit.DAYS );
+
+    char sign = part.charAt( index );
+    if ( sign == 'S' || sign == 'F' || sign == 's' || sign == 'f' )
+      throw new IllegalArgumentException( "Incomplete dependency type in predecessor: " + part );
+    if ( sign != '+' && sign != '-' )
+      throw new IllegalArgumentException( "Missing lead/lag number sign: " + part );
+    if ( index + 1 == part.length() )
+      return new Dependency( task, type, 0, TimeSpan.Unit.DAYS );
+
+    // scan the decimal separately so exponent notation cannot be confused with the unit
+    int unitIndex = index + 1;
+    while ( unitIndex < part.length()
+        && ( Character.isDigit( part.charAt( unitIndex ) ) || part.charAt( unitIndex ) == '.' ) )
+      unitIndex++;
+
+    if ( unitIndex == index + 1 )
+      throw new IllegalArgumentException( "Invalid lead/lag number in predecessor: " + part );
+    if ( unitIndex == part.length() )
+      throw new IllegalArgumentException( "Missing lead/lag units in predecessor: " + part );
+
+    var unit = TimeSpan.Unit.fromChar( part.charAt( unitIndex ) );
+    if ( unit == null || unitIndex + 1 != part.length() )
+      throw new IllegalArgumentException( "Invalid lead/lag units in predecessor: " + part );
+
+    // a bare decimal point denotes zero, as in the existing editor syntax
+    double lag = unitIndex == index + 2 && part.charAt( index + 1 ) == '.' ? 0
+        : Double.parseDouble( part.substring( index, unitIndex ) );
+    long hundredths = Math.round( lag * 100 );
+    if ( hundredths < Integer.MIN_VALUE || hundredths > Integer.MAX_VALUE )
+      throw new IllegalArgumentException( "Lead/lag is out of range in predecessor: " + part );
+    return new Dependency( task, type, (int) hundredths, unit );
+  }
+
+  /******************************************* retain ********************************************/
+  Predecessors retain( Dependency[] dependencies, int count )
+  {
+    // build the repaired field with the same row lookup used by the original field
+    if ( count == 0 )
+      return null;
+    var repaired = new Predecessors( m_weakTasks.get() );
+    repaired.m_dependencies = Arrays.copyOf( dependencies, count );
+    return repaired;
   }
 
   /*************************************** withoutTasks ******************************************/
@@ -191,21 +223,26 @@ public class Predecessors
   /************************************* hasCircularReference ************************************/
   public boolean hasCircularReference( Task task )
   {
-    // circular reference exists if specified task is a predecessor of itself, directly or indirectly through other predecessors
+    // check whether the proposed links reach this task, visiting each predecessor identity once
     if ( m_dependencies == null || task == null )
       return false;
 
-    // check each dependency for circular reference to specified task
-    for ( var dep : m_dependencies )
+    var visited = Collections.newSetFromMap( new IdentityHashMap<Task, Boolean>() );
+    var pending = new ArrayDeque<Predecessors>();
+    pending.push( this );
+    while ( !pending.isEmpty() )
     {
-      // if dependency task is specified task, circular reference exists
-      if ( dep.task == task )
-        return true;
-
-      // if dependency task has predecessors, check them for circular reference to specified task
-      if ( dep.task.getValue( Task.FIELD.Predecessors.ordinal() ) instanceof Predecessors preds )
-        if ( preds.hasCircularReference( task ) )
+      for ( var link : pending.pop().m_dependencies )
+      {
+        var predecessor = link.task;
+        if ( predecessor == task )
           return true;
+
+        // converging paths share the same continuation, and long chains fit on the explicit stack
+        var earlier = predecessor.getPredecessors();
+        if ( earlier != null && visited.add( predecessor ) )
+          pending.push( earlier );
+      }
     }
 
     return false;
@@ -237,6 +274,23 @@ public class Predecessors
         sj.add( pred.toString( tasks ) );
 
     return sj.toString();
+  }
+
+  /****************************************** toSavedText ****************************************/
+  public String toSavedText( Map<Task, Integer> rows )
+  {
+    // write each predecessor by identity using the shared snapshot of saved rows
+    var text = new StringBuilder();
+    for ( var dependency : m_dependencies )
+    {
+      Integer row = rows.get( dependency.task );
+      if ( row == null || dependency.task.isBlank() )
+        throw new IllegalStateException( "Predecessor is not a saved task" );
+      if ( !text.isEmpty() )
+        text.append( ", " );
+      dependency.appendTo( text, row, true );
+    }
+    return text.toString();
   }
 
 }

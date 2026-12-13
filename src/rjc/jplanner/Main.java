@@ -82,6 +82,7 @@ public class Main extends Application
     primaryStage.setWidth( 1000 );
     primaryStage.setHeight( 600 );
     primaryStage.show();
+    gui.loadDefaultPlan();
   }
 
   /******************************************* getIcon *******************************************/

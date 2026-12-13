@@ -18,10 +18,16 @@
 
 package rjc.jplanner.storage;
 
+import java.io.IOException;
+import java.util.IdentityHashMap;
+import java.util.Map;
+
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.resources.Resource;
+import rjc.jplanner.plan.resources.Resources;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.TaskHierarchy;
+import rjc.jplanner.plan.tasks.Tasks;
 
 /*************************************************************************************************/
 /******************************* Writing plan data to XML files **********************************/
@@ -37,7 +43,19 @@ public final class XmlPlanWriter
     // write plan inputs and any retained schedule to XML
 
     // reject malformed outlines before emitting plan data rather than saving an unloadable hierarchy
-    var hierarchy = plan.getTasks().buildHierarchy();
+    var tasks = plan.getTasks();
+    if ( tasks.size() > Tasks.MAX_SAVED_ROWS )
+      throw new IOException( "Task table exceeds the supported saved row limit" );
+    var hierarchy = tasks.buildHierarchy();
+
+    // resolve task IDs once for predecessor links and retained allocations
+    var taskRows = new IdentityHashMap<Task, Integer>();
+    for ( int row = 0; row < tasks.size(); row++ )
+    {
+      var task = tasks.get( row );
+      if ( !task.isBlank() )
+        taskRows.putIfAbsent( task, row );
+    }
 
     // write plan to XML stream
     m_plan = plan;
@@ -45,6 +63,8 @@ public final class XmlPlanWriter
     xml.attribute( XmlLabels.XML_TITLE, m_plan.getTitle() );
     xml.attribute( XmlLabels.XML_START, m_plan.getDefaultStart() );
     xml.attribute( XmlLabels.XML_CALENDAR, m_plan.getDefaultCalendar() );
+    if ( m_plan.getDefaultCalendar() == null && !m_plan.getCalendars().isEmpty() )
+      xml.attribute( XmlLabels.XML_CALENDAR_UNSET, true ); // legacy blank names fall back to the first calendar
     xml.attribute( XmlLabels.XML_ROUNDING, m_plan.getDefaultEndRounding() );
     xml.attribute( XmlLabels.XML_DT_FORMAT, m_plan.getDateTimeFormat() );
     xml.attribute( XmlLabels.XML_D_FORMAT, m_plan.getDateFormat() );
@@ -54,8 +74,8 @@ public final class XmlPlanWriter
     writeDayTypes( xml );
     writeCalendars( xml );
     writeResources( xml );
-    writeTasks( xml, hierarchy );
-    XmlScheduleResults.write( m_plan, xml, hierarchy );
+    writeTasks( xml, hierarchy, taskRows );
+    XmlScheduleResults.write( m_plan, xml, hierarchy, taskRows );
 
     xml.endElement(); // XML_PLAN_DATA
   }
@@ -74,7 +94,7 @@ public final class XmlPlanWriter
 
       xml.attribute( XmlLabels.XML_ID, id++ );
       xml.attribute( XmlLabels.XML_NAME, day.getName() );
-      xml.attribute( XmlLabels.XML_WORK, formatHundredths( day.getEquivalentDayHundredths() ) );
+      xml.attribute( XmlLabels.XML_WORK, XmlHundredths.format( day.getEquivalentDayHundredths() ) );
 
       // write work periods
       int pid = 0;
@@ -139,6 +159,8 @@ public final class XmlPlanWriter
   {
     // write resource definitions
     var resources = m_plan.getResources();
+    if ( resources.size() > Resources.MAX_SAVED_ROWS )
+      throw new IOException( "Resource table exceeds the supported saved row limit" );
     xml.startElement( XmlLabels.XML_RES_DATA );
     xml.attribute( XmlLabels.XML_COUNT, resources.size() );
 
@@ -184,7 +206,7 @@ public final class XmlPlanWriter
       if ( end != null )
         xml.attribute( XmlLabels.XML_END, end );
 
-      xml.attribute( XmlLabels.XML_AVAIL, formatHundredths( resource.getAvailableHundredths() ) );
+      xml.attribute( XmlLabels.XML_AVAIL, XmlHundredths.format( resource.getAvailableHundredths() ) );
 
       var comment = resource.getValue( Resource.FIELD.Comment.ordinal() );
       if ( comment != null )
@@ -201,21 +223,8 @@ public final class XmlPlanWriter
     xml.endElement(); // end XML_RES_DATA
   }
 
-  /************************************** formatHundredths ***************************************/
-  private static String formatHundredths( int hundredths )
-  {
-    // write the stored digits directly so the reader always gets plain decimal notation
-    int whole = hundredths / 100;
-    int fraction = hundredths % 100;
-    if ( fraction == 0 )
-      return Integer.toString( whole );
-
-    String decimal = whole + "." + fraction / 10;
-    return fraction % 10 == 0 ? decimal : decimal + fraction % 10;
-  }
-
   /**************************************** writeTasks ******************************************/
-  private void writeTasks( XmlWriter xml, TaskHierarchy hierarchy ) throws Exception
+  private void writeTasks( XmlWriter xml, TaskHierarchy hierarchy, Map<Task, Integer> taskRows ) throws Exception
   {
     // write task definitions
     var tasks = m_plan.getTasks();
@@ -263,9 +272,9 @@ public final class XmlPlanWriter
         xml.attribute( XmlLabels.XML_DEADLINE, deadline );
 
       // write optional string fields
-      var predecessors = task.getValue( Task.FIELD.Predecessors.ordinal() );
+      var predecessors = task.getPredecessors();
       if ( predecessors != null )
-        xml.attribute( XmlLabels.XML_PREDS, predecessors.toString() );
+        xml.attribute( XmlLabels.XML_PREDS, predecessors.toSavedText( taskRows ) );
 
       var resources = task.getValue( Task.FIELD.Resources.ordinal() );
       if ( resources != null )

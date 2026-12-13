@@ -64,6 +64,16 @@ public class Calendar implements WorkingCalendar
     m_exceptions = new HashMap<>();
   }
 
+  /**************************************** validatedName ****************************************/
+  public static String validatedName( String name )
+  {
+    // apply the same name rules when importing or editing a calendar
+    String cleaned = name == null ? "" : Utils.clean( name );
+    if ( cleaned.length() < 1 || cleaned.length() > 40 )
+      throw new IllegalArgumentException( "Name length not between 1 and 40 characters" );
+    return cleaned;
+  }
+
   /**************************************** addException *****************************************/
   public void addException( int day, int month, int year, DayType daytype )
   {
@@ -147,13 +157,18 @@ public class Calendar implements WorkingCalendar
     switch ( FIELD.values()[field - normal] )
     {
       case Name:
-        // new value can be of any type
-        String newName = newValue == null ? "" : Utils.clean( newValue.toString() );
-        if ( newName.length() < 1 || newName.length() > 40 )
-          return "Name length not between 1 and 40 characters";
-        if ( commit )
-          m_name = newName;
-        return null;
+        // validate the name before changing it
+        try
+        {
+          String newName = validatedName( newValue == null ? null : newValue.toString() );
+          if ( commit )
+            m_name = newName;
+          return null;
+        }
+        catch ( IllegalArgumentException failure )
+        {
+          return failure.getMessage();
+        }
 
       case Anchor:
         // any valid date can be used as cycle anchor

@@ -18,11 +18,14 @@
 
 package rjc.jplanner.gui.plan;
 
+import java.time.format.DateTimeParseException;
+
 import javafx.application.Platform;
 import javafx.collections.ListChangeListener;
 import javafx.collections.WeakListChangeListener;
 import javafx.geometry.HPos;
 import javafx.geometry.Insets;
+import javafx.scene.control.Button;
 import javafx.scene.control.Control;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollBar;
@@ -69,12 +72,23 @@ public class PlanProperties extends ScrollPane
 
   private final GridPane             m_grid                = new GridPane();
   private final ExpandingField       m_title               = new ExpandingField();
-  private final DateTimeField        m_defaultStart        = new DateTimeField();
+  private final DateTimeField        m_defaultStart        = new DateTimeField()
+                                                           {
+                                                             @Override
+                                                             protected void validText()
+                                                             {
+                                                               // keep an unset plan start blank until the user enters a date
+                                                               if ( m_plan.getDefaultStart() != null )
+                                                                 super.validText();
+                                                             }
+                                                           };
   private final ExpandingField       m_actualStart         = new ExpandingField();
   private final ExpandingField       m_end                 = new ExpandingField();
   private final ExpandingField       m_schedule            = new ExpandingField();
   private final Tooltip              m_scheduleHelp        = propertyHelp( "" );
   private final ChooseCalendar       m_defaultCalendar;
+  private final Button               m_setupCalendar       = new Button();                                                                       // opens the first tab needed to
+                                                                                                                                                 // create a calendar
   private final TimeSpanField        m_defaultEndRounding  = new TimeSpanField();
   private final ExpandingField       m_dateTimeFormat      = new ExpandingField();
   private final ExpandingField       m_dateFormat          = new ExpandingField();
@@ -251,6 +265,7 @@ public class PlanProperties extends ScrollPane
     m_undoStack = context.getUndoStack();
     m_numberOf = new NumberOf( m_plan );
     m_defaultCalendar = new ChooseCalendar( m_plan.getCalendars() );
+    m_setupCalendar.setOnAction( event -> context.getGui().showCalendarSetup() );
 
     setup();
     updateFromPlan();
@@ -287,6 +302,8 @@ public class PlanProperties extends ScrollPane
     addRow( m_grid, row++, "Schedule", m_schedule, true, m_scheduleHelp );
     addRow( m_grid, row++, "Default calendar", m_defaultCalendar, false,
         propertyHelp( "Default calendar for new resources, and for Tasks without assigned resources." ) );
+    m_grid.add( m_setupCalendar, 2, row - 1 );
+    m_setupCalendar.managedProperty().bind( m_setupCalendar.visibleProperty() );
     addRow( m_grid, row++, "Default rounding", m_defaultEndRounding, false );
     addRow( m_grid, row++, "Date-time format", m_dateTimeFormat, false );
     addRow( m_grid, row++, "Date format", m_dateFormat, false );
@@ -454,9 +471,9 @@ public class PlanProperties extends ScrollPane
       if ( source == m_title )
         source.setText( m_plan.getTitle() );
       if ( source == m_defaultStart )
-        displayDateTime( m_defaultStart, m_plan.getDefaultStart() );
+        m_defaultStart.setDateTime( (Object) m_plan.getDefaultStart() );
       if ( source == m_defaultCalendar )
-        source.setText( m_plan.getDefaultCalendar().getName() );
+        m_defaultCalendar.setSelected( m_plan.getDefaultCalendar() );
       if ( source == m_defaultEndRounding )
         m_defaultEndRounding.setValue( m_plan.getDefaultEndRounding() );
       source.selectRange( pos, pos );
@@ -479,10 +496,7 @@ public class PlanProperties extends ScrollPane
     // check date-time format is valid, return null if okay, else error message
     try
     {
-      if ( m_dateTimeFormat.getText().length() < 1 )
-        throw new NumberFormatException( "Invalid format" );
-
-      DateTime.now().format( m_dateTimeFormat.getText() );
+      Plan.validateDateTimeFormat( m_dateTimeFormat.getText() );
       return null;
     }
     catch ( Exception exception )
@@ -497,10 +511,7 @@ public class PlanProperties extends ScrollPane
     // check date format is valid, return null if okay, else error message
     try
     {
-      if ( m_dateFormat.getText().length() < 1 )
-        throw new NumberFormatException( "Invalid format" );
-
-      Date.now().format( m_dateFormat.getText() );
+      Plan.validateDateFormat( m_dateFormat.getText() );
       return null;
     }
     catch ( Exception exception )
@@ -558,7 +569,9 @@ public class PlanProperties extends ScrollPane
   {
     // update the gui property widgets with values from plan
     m_title.setText( m_plan.getTitle() );
-    m_defaultCalendar.setSelected( m_plan.getDefaultCalendar() );
+    m_defaultCalendar.refreshChoices( m_plan.getDefaultCalendar() );
+    m_setupCalendar.setVisible( m_plan.getCalendars().isEmpty() );
+    m_setupCalendar.setText( m_plan.getDayTypes().size() == 0 ? "Add a day type" : "Add a calendar" );
     m_defaultEndRounding.setValue( m_plan.getDefaultEndRounding() );
     m_dateTimeFormat.setText( m_plan.getDateTimeFormat() );
     m_dateFormat.setText( m_plan.getDateFormat() );
@@ -566,7 +579,8 @@ public class PlanProperties extends ScrollPane
     m_fileLocation.setText( m_plan.getFileLocation() );
     m_savedBy.setText( m_plan.getSavedBy() );
 
-    m_defaultStart.setDateTime( m_plan.getDefaultStart() );
+    // use the overload that displays a missing start as blank
+    m_defaultStart.setDateTime( (Object) m_plan.getDefaultStart() );
     displayDateTime( m_actualStart, m_plan.getEarliestTaskStart() );
     displayDateTime( m_end, m_plan.getLatestTaskEnd() );
     displayDateTime( m_savedWhen, m_plan.getSavedWhen() );
@@ -597,7 +611,7 @@ public class PlanProperties extends ScrollPane
     var dtFormat = checkDateTimeFormat() == null ? m_dateTimeFormat.getText() : m_plan.getDateTimeFormat();
     var dFormat = checkDateFormat() == null ? m_dateFormat.getText() : m_plan.getDateFormat();
 
-    var values = new Values( m_title.getText(), m_defaultStart.getDateTime(), m_defaultCalendar.getCalendar(), rounding,
+    var values = new Values( m_title.getText(), editedDefaultStart(), m_defaultCalendar.getCalendar(), rounding,
         dtFormat, dFormat );
 
     if ( !m_undoStack.isClean() && m_undoStack.getUndoCommand() instanceof PropertiesCommand command )
@@ -610,6 +624,27 @@ public class PlanProperties extends ScrollPane
     {
       // new undo command
       m_undoStack.push( new PropertiesCommand( values ) );
+    }
+  }
+
+  /************************************* editedDefaultStart **************************************/
+  private DateTime editedDefaultStart()
+  {
+    // use the actual edit text while the plan has no default to avoid committing the widget's initial date
+    if ( m_plan.getDefaultStart() != null )
+      return m_defaultStart.getDateTime();
+
+    String text = m_defaultStart.getText();
+    if ( text == null || text.isBlank() )
+      return null;
+
+    try
+    {
+      return DateTime.parse( text );
+    }
+    catch ( DateTimeParseException | ArithmeticException exception )
+    {
+      return null;
     }
   }
 

@@ -80,6 +80,13 @@ public class MainTabs extends TabPane
       m_plan.finishEditing();
   }
 
+  /*************************************** showCalendarSetup *************************************/
+  void showCalendarSetup( boolean firstDayRequired )
+  {
+    // direct the user to the first step needed to create a default calendar
+    getSelectionModel().select( firstDayRequired ? m_days : m_calendars );
+  }
+
   /************************************* refreshPlanDetails **************************************/
   public void refreshPlanDetails()
   {

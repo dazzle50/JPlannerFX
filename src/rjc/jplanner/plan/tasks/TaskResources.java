@@ -22,7 +22,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 
 import rjc.jplanner.plan.resources.Resources;
@@ -56,6 +58,14 @@ public class TaskResources
   public static TaskResources parse( String text, Resources resources )
   {
     // parse and combine assignments in tag entry order
+    return parse( text, resources, Set.of(), null );
+  }
+
+  /******************************************* parse *********************************************/
+  public static TaskResources parse( String text, Resources resources, Set<String> ambiguousTags,
+      BiConsumer<String, String> rejected )
+  {
+    // let storage report a rejected token while keeping independent requests
     if ( resources == null )
       throw new IllegalArgumentException( "Resources cannot be null when parsing task resources" );
 
@@ -65,19 +75,36 @@ public class TaskResources
 
     var assignments = new LinkedHashMap<String, Assignment>();
     for ( var part : text.split( "," ) )
-      parsePart( assignments, part, resources );
+      try
+      {
+        parsePart( assignments, part, resources, ambiguousTags );
+      }
+      catch ( IllegalArgumentException failure )
+      {
+        if ( rejected == null )
+          throw failure;
+        rejected.accept( part.trim(), failure.getMessage() );
+      }
 
     return fromAssignments( assignments );
   }
 
   /***************************************** parsePart ******************************************/
-  private static void parsePart( Map<String, Assignment> assignments, String part, Resources resources )
+  private static void parsePart( Map<String, Assignment> assignments, String part, Resources resources,
+      Set<String> ambiguousTags )
   {
     // add a new assignment or combine it with the earlier request for the same tag
     if ( part.isBlank() )
       return;
 
-    var parsed = parseAssignment( part, resources );
+    var parsed = parseAssignment( part );
+    if ( parsed.tag().isBlank() )
+      throw new IllegalArgumentException( "Missing resource tag" );
+    if ( ambiguousTags.contains( parsed.tag() ) )
+      throw new IllegalArgumentException( "Saved resource tag has ambiguous membership: " + parsed.tag() );
+    if ( resources.findByTag( parsed.tag() ).isEmpty() )
+      throw new IllegalArgumentException( "Unknown resource tag: " + parsed.tag() );
+
     var existing = assignments.get( parsed.tag() );
     if ( existing == null )
       assignments.put( parsed.tag(), parsed );
@@ -86,15 +113,15 @@ public class TaskResources
   }
 
   /************************************** parseAssignment ***************************************/
-  private static Assignment parseAssignment( String part, Resources resources )
+  private static Assignment parseAssignment( String part )
   {
-    // read the quantity mode and validate the resource tag
+    // decode the tag and quantity before checking resource identities
     var text = part.trim();
     var open = text.indexOf( '[' );
     var close = text.indexOf( ']' );
 
     if ( open < 0 && close < 0 )
-      return validateTag( Utils.clean( text ), QuantityMode.DEFAULT, 100, resources );
+      return new Assignment( Utils.clean( text ), QuantityMode.DEFAULT, 100 );
 
     if ( open < 0 || close < open || close != text.length() - 1 || text.indexOf( '[', open + 1 ) >= 0 )
       throw new IllegalArgumentException( "Invalid resource assignment '" + text + "' incorrect square brackets" );
@@ -106,25 +133,12 @@ public class TaskResources
           "Missing resource quantity in '" + text + "' (enter units, whole percentage, or 'all' inside the brackets)" );
 
     if ( quantity.equalsIgnoreCase( "all" ) )
-      return validateTag( tag, QuantityMode.ALL_AVAILABLE, 0, resources );
+      return new Assignment( tag, QuantityMode.ALL_AVAILABLE, 0 );
 
     if ( quantity.endsWith( "%" ) )
-      return validateTag( tag, QuantityMode.PERCENT, parsePercentQuantity( quantity ), resources );
+      return new Assignment( tag, QuantityMode.PERCENT, parsePercentQuantity( quantity ) );
 
-    return validateTag( tag, QuantityMode.UNITS, parseNumberQuantity( quantity ), resources );
-  }
-
-  /*************************************** validateTag ******************************************/
-  private static Assignment validateTag( String tag, QuantityMode mode, int quantity, Resources resources )
-  {
-    // require an existing resource tag before keeping the request
-    if ( tag.isBlank() )
-      throw new IllegalArgumentException( "Missing resource tag" );
-
-    if ( resources.findByTag( tag ).isEmpty() )
-      throw new IllegalArgumentException( "Unknown resource tag: " + tag );
-
-    return new Assignment( tag, mode, quantity );
+    return new Assignment( tag, QuantityMode.UNITS, parseNumberQuantity( quantity ) );
   }
 
   /************************************ parseNumberQuantity *************************************/

@@ -86,7 +86,8 @@ class ResourceLookup
     if ( resource.getValue( field ) instanceof String tag && !tag.isBlank() )
     {
       var resources = build.computeIfAbsent( tag, key -> new ArrayList<>() );
-      if ( !resources.contains( resource ) )
+      // all fields of one resource are processed together, so a repeated match is already last
+      if ( resources.isEmpty() || resources.getLast() != resource )
         resources.add( resource );
     }
   }

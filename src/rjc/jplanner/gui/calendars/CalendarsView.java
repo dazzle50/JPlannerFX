@@ -18,6 +18,8 @@
 
 package rjc.jplanner.gui.calendars;
 
+import javafx.scene.control.ContextMenu;
+import javafx.scene.control.MenuItem;
 import rjc.jplanner.commands.CommandCalendarSetCycleLength;
 import rjc.jplanner.commands.CommandCalendarSetExceptions;
 import rjc.jplanner.gui.PlanContext;
@@ -55,6 +57,22 @@ public class CalendarsView extends TableView
     // customise append wording while retaining the library's actions and popup lifecycle
     TableContextMenu.setBuilder( this, new TableContextMenuBuilder()
     {
+      /***************************************** buildMenu ****************************************/
+      @Override
+      public ContextMenu buildMenu( ContextMenu menu, TableView view, int row, int column )
+      {
+        // offer Days before exposing calendar insertion, which needs an initial cycle day
+        if ( view.getData().getUserData() instanceof PlanContext context
+            && context.getPlan().getDayTypes().size() == 0 )
+        {
+          var item = new MenuItem( "Add a day type in Days" );
+          item.setOnAction( event -> context.getGui().showCalendarSetup() );
+          menu.getItems().add( item );
+          return menu;
+        }
+        return super.buildMenu( menu, view, row, column );
+      }
+
       /*********************************** getAppendColumnLabel **********************************/
       @Override
       protected String getAppendColumnLabel()

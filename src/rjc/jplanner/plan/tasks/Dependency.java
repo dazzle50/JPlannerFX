@@ -55,19 +55,28 @@ public class Dependency
     return Utils.name( task ) + " " + type + " " + lag100ths + " " + lagUnit;
   }
 
+  /****************************************** toString *******************************************/
   public String toString( Tasks tasks )
   {
     // dependency display string shows task index, dependency type (if not FS) and lead/lag (if not 0)
     StringBuilder sb = new StringBuilder();
-    sb.append( tasks.indexOf( task ) );
+    appendTo( sb, tasks.indexOf( task ), false );
+    return sb.toString();
+  }
+
+  /******************************************* appendTo ******************************************/
+  public void appendTo( StringBuilder sb, int row, boolean saved )
+  {
+    // preserve the unit of an explicit zero lag in XML while keeping the editor display compact
+    sb.append( row );
     if ( type != DependencyType.FS )
       sb.append( type );
-    if ( lag100ths != 0 )
+    if ( lag100ths != 0 || saved && lagUnit != TimeSpan.Unit.DAYS )
     {
       long num = Math.abs( (long) lag100ths );
       long frac = num % 100;
 
-      sb.append( lag100ths > 0 ? "+" : "-" ).append( num / 100 );
+      sb.append( lag100ths < 0 ? "-" : "+" ).append( num / 100 );
       if ( frac != 0 )
       {
         sb.append( "." ).append( frac / 10 );
@@ -76,6 +85,5 @@ public class Dependency
       }
       sb.append( lagUnit.abbreviation() );
     }
-    return sb.toString();
   }
 }

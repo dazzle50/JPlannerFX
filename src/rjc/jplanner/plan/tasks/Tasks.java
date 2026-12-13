@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 
 import rjc.jplanner.Main;
 import rjc.jplanner.plan.Plan;
@@ -35,6 +36,7 @@ import rjc.table.Utils;
 
 public class Tasks extends ArrayList<Task>
 {
+  public static final int     MAX_SAVED_ROWS   = 1_000_000;              // maximum stored extent including the project and blank rows
   private static final long   serialVersionUID = Main.VERSION.hashCode();
 
   private WeakReference<Plan> m_weakPlan;
@@ -109,6 +111,18 @@ public class Tasks extends ArrayList<Task>
   {
     // build once per operation or refresh; rebuild after task order, titles, or indentation change
     return new TaskHierarchy( this );
+  }
+
+  /************************************* installPredecessors *************************************/
+  public void installPredecessors( Predecessors[] rows, BiConsumer<Integer, Dependency> rejected )
+  {
+    // install the staged links together, before any schedule has been published
+    if ( rows.length != size() || m_weakPlan.get().getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
+      throw new IllegalStateException( "Loaded predecessors require matching task rows and no retained schedule" );
+
+    var accepted = new TaskDependencyGraph( this, rows ).recover( rejected );
+    for ( int row = 0; row < size(); row++ )
+      get( row ).setLoadedPredecessors( accepted[row] );
   }
 
   /*************************************** buildHierarchy ***************************************/

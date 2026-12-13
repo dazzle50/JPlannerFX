@@ -20,7 +20,9 @@ package rjc.jplanner.plan.resources;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import rjc.jplanner.Main;
@@ -34,6 +36,8 @@ import rjc.table.Utils;
 
 public class Resources extends ArrayList<Resource>
 {
+  public static final int     MAX_SAVED_ROWS        = 1_000_000;                        // maximum stored extent including blank rows and Unassigned
+
   private static final long   serialVersionUID      = Main.VERSION.hashCode();
 
   private static final int    INITIALS              = FIELD.Initials.ordinal();
@@ -51,6 +55,11 @@ public class Resources extends ArrayList<Resource>
 
   private WeakReference<Plan> m_weakPlan;
   private ResourceLookup      m_lookup;
+
+  // saved identity or tag that conflicts with another row's initials
+  public record TagConflict( int row, FIELD field, String tag, int otherRow )
+  {
+  }
 
   /**************************************** constructor ******************************************/
   public Resources( Plan plan )
@@ -83,6 +92,64 @@ public class Resources extends ArrayList<Resource>
         count++;
 
     return count;
+  }
+
+  /*************************************** findTagConflicts **************************************/
+  public static List<TagConflict> findTagConflicts( Map<Integer, Resource> rows )
+  {
+    // enforce the editor's initials and text-field rules against the whole saved table
+    var conflicts = new ArrayList<TagConflict>();
+    var initials = new HashMap<String, Integer>();
+    Resource unassigned = rows.get( 0 );
+    if ( unassigned != null && !unassigned.isBlank() )
+      initials.put( unassigned.getInitials(), 0 );
+    for ( var entry : rows.entrySet() )
+    {
+      int row = entry.getKey();
+      String tag = entry.getValue().getInitials();
+      if ( row == 0 || tag == null )
+        continue;
+      Integer other = initials.putIfAbsent( tag, row );
+      if ( other != null )
+      {
+        conflicts.add( new TagConflict( row, FIELD.Initials, tag, other ) );
+        if ( other != 0 )
+          conflicts.add( new TagConflict( other, FIELD.Initials, tag, row ) );
+      }
+    }
+
+    // group tags can overlap, but a group must not take another resource's initials
+    for ( var entry : rows.entrySet() )
+      for ( int field : INITIALS_CLASH_FIELDS )
+      {
+        String tag = (String) entry.getValue().getValue( field );
+        Integer other = tag == null ? null : initials.get( tag );
+        if ( other != null && !other.equals( entry.getKey() ) )
+          conflicts.add( new TagConflict( entry.getKey(), FIELD.values()[field], tag, other ) );
+      }
+    return conflicts;
+  }
+
+  /***************************************** installRows *****************************************/
+  public void installRows( int count, Map<Integer, Resource> rows )
+  {
+    // install verified sparse rows without applying interactive defaults to their fields
+    if ( count < 1 || count > MAX_SAVED_ROWS )
+      throw new IllegalArgumentException( "Unsupported resource table size " + count );
+    for ( var entry : rows.entrySet() )
+    {
+      Objects.checkIndex( entry.getKey(), count );
+      Objects.requireNonNull( entry.getValue(), "resource" );
+    }
+
+    ensureCapacity( count );
+    clear();
+    for ( int row = 0; row < count; row++ )
+    {
+      Resource resource = rows.get( row );
+      add( resource == null ? new Resource() : resource );
+    }
+    m_lookup.invalidate();
   }
 
   /****************************************** setValue *******************************************/

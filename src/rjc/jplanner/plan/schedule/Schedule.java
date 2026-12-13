@@ -20,14 +20,11 @@ package rjc.jplanner.plan.schedule;
 
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.tasks.Task;
-import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
-import rjc.jplanner.plan.tasks.TaskWarning;
 import rjc.table.Utils;
 import rjc.table.data.types.DateTime;
 
@@ -37,18 +34,6 @@ import rjc.table.data.types.DateTime;
 
 public final class Schedule
 {
-  // validated staged fields for one task; none are applied to the live plan.
-  static record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<TaskWarning> warnings )
-  {
-    /*************************************** constructor *****************************************/
-    TaskResult
-    {
-      Objects.requireNonNull( timing, "timing" );
-      Objects.requireNonNull( values, "values" );
-      warnings = Set.copyOf( warnings );
-    }
-  }
-
   /***************************************** constructor *****************************************/
   private Schedule()
   {
@@ -129,23 +114,8 @@ public final class Schedule
       if ( reason == null && staged.firstFailure() != null )
         reason = staged.firstFailure().getMessage();
 
-      // publish derived summary timing independently of the stored ordinary task type
-      var tasks = plan.getTasks();
-      var hierarchy = calculation.getHierarchy();
-      for ( int row = 0; row < tasks.size(); row++ )
-      {
-        Task task = tasks.get( row );
-        if ( row != 0 && task.isBlank() )
-          continue;
-        TaskResult result = staged.results().get( task );
-        tasks.setScheduledTiming( row, hierarchy, result.timing(), false );
-        task.setCalculatedValues( result.values() );
-        task.setWarnings( result.warnings() );
-      }
-
-      // advertise the result only after all calculated fields and measured allocations are in place
-      plan.setAllocations( staged.allocations() );
-      plan.setScheduleOutcome( reason == null ? ScheduleOutcome.COMPLETE : ScheduleOutcome.PARTIAL, reason );
+      plan.publishSchedule( staged.results(), staged.allocations(), true,
+          reason == null ? ScheduleOutcome.COMPLETE : ScheduleOutcome.PARTIAL, reason, false );
       Utils.trace( "SCHEDULE applied", "tasks=", staged.results().size(), plan.getScheduleOutcome(), reason );
     }
     catch ( RuntimeException failure )

@@ -154,15 +154,20 @@ public class CalendarsData extends TableData implements IDataSwapColumns, IDataI
   public boolean insertColumns( int insertIndex, List<Object> columnData )
   {
     // build the list of columns to insert, substituting defaults for null elements
+    var plan = ( (PlanContext) getUserData() ).getPlan();
+    var days = plan.getDayTypes();
     var toInsert = new ArrayList<Calendar>( columnData.size() );
-    var defaultDay = ( (PlanContext) getUserData() ).getPlan().getDayType( 0 );
     for ( var data : columnData )
-      toInsert.add( data == null ? new Calendar( defaultDay ) : (Calendar) data );
+    {
+      if ( data == null && days.size() == 0 )
+        return false;
+      toInsert.add( data == null ? new Calendar( days.get( 0 ) ) : (Calendar) data );
+    }
 
     // insert the new columns and update column count
     m_calendars.addAll( insertIndex, toInsert );
     if ( !toInsert.isEmpty() )
-      ( (PlanContext) getUserData() ).getPlan().markScheduleOutOfDate();
+      plan.markScheduleOutOfDate();
     setColumnCount( getColumnCount() + toInsert.size() );
 
     // ensure all inserted calendars have unique names by appending suffix if necessary

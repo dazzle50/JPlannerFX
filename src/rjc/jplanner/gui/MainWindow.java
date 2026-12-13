@@ -18,7 +18,7 @@
 
 package rjc.jplanner.gui;
 
-import java.io.File;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,9 +48,6 @@ import rjc.jplanner.Main;
 import rjc.jplanner.gui.reports.AllocationReportWindow;
 import rjc.jplanner.gui.reports.ResourceAvailabilityWindow;
 import rjc.jplanner.gui.reports.ScheduleExceptionsWindow;
-import rjc.jplanner.storage.FileLoad;
-import rjc.jplanner.storage.FileSave;
-import rjc.jplanner.storage.FileSaveAs;
 import rjc.table.signal.ObservableStatus;
 import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.view.editor.AbstractCellEditor;
@@ -88,21 +85,21 @@ public class MainWindow extends Scene
     // arrange the grid
     m_grid.add( m_menus, 0, 0 );
     m_grid.add( m_statusBar, 0, 2 );
-    loadDefault();
     rebuildTabs();
-
-    m_context.getStatus().update( Level.INFO, "JPlannerFX has started" );
-    m_context.getStatus().clearAfterMillisecs( 2500 );
-
   }
 
-  /**************************************** loadDefault ******************************************/
-  private void loadDefault()
+  /**************************************** loadDefaultPlan ***************************************/
+  public void loadDefaultPlan()
   {
-    // attempt to load default plan from current directory, or if not found, from parent directory
-    new FileLoad( m_context, new File( "!default.xml" ) );
-    if ( m_context.getStatus().isError() )
-      new FileLoad( m_context, new File( "../!default.xml" ) );
+    // look for a default file after the main window can own a recovery dialog
+    PlanFileActions.loadDefault( m_context, Path.of( "" ) );
+
+    // keep a startup recovery warning visible alongside the newly opened plan
+    if ( m_context.recoveryReportProperty().get() == null )
+    {
+      m_context.getStatus().update( Level.INFO, "JPlannerFX has started" );
+      m_context.getStatus().clearAfterMillisecs( 2500 );
+    }
   }
 
   /************************************* createStatusBar *****************************************/
@@ -176,6 +173,13 @@ public class MainWindow extends Scene
     if ( m_tabs != null )
       m_tabs.finishEditing();
     AbstractCellEditor.endEditing();
+  }
+
+  /*************************************** showCalendarSetup *************************************/
+  public void showCalendarSetup()
+  {
+    // use Days first when the calendar editor has no day type to put in a new cycle
+    m_tabs.showCalendarSetup( m_context.getPlan().getDayTypes().size() == 0 );
   }
 
   /************************************* refreshPlanDetails **************************************/
@@ -274,13 +278,14 @@ public class MainWindow extends Scene
   /**************************************** confirmExit ******************************************/
   public boolean confirmExit()
   {
+    // use the shared prompt for exit, including plans awaiting a recovered copy
     return confirmUnsavedChanges( "Exit JPlannerFX", "Do you want to save before exiting?" );
   }
 
   /************************************ confirmUnsavedChanges ************************************/
   public boolean confirmUnsavedChanges( String title, String header )
   {
-    // confirm whether the caller can proceed after checking for unsaved inputs and schedule results
+    // confirm whether the caller can proceed after checking for edits and recovered data
 
     // modal dialogs run a nested event loop; ignore New and Exit requests until this confirmation finishes
     if ( m_confirmingUnsavedChanges )
@@ -315,12 +320,12 @@ public class MainWindow extends Scene
         ButtonType choice = alert.showAndWait().orElse( ButtonType.CANCEL );
         if ( choice == save )
         {
-          if ( FileSave.saveCurrent( m_context ) )
+          if ( PlanFileActions.saveCurrent( m_context ) )
             return true;
         }
         else if ( choice == saveAs )
         {
-          if ( new FileSaveAs( m_context ).isSuccessful() )
+          if ( PlanFileActions.saveAs( m_context ) )
             return true;
         }
         else

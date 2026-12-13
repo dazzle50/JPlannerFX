@@ -18,7 +18,10 @@
 
 package rjc.jplanner.plan;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.Objects;
 
 import rjc.jplanner.plan.calendars.Calendar;
@@ -31,9 +34,11 @@ import rjc.jplanner.plan.schedule.AllocationInterval;
 import rjc.jplanner.plan.schedule.AllocationQueries;
 import rjc.jplanner.plan.schedule.AllocationQueries.OccupiedSegment;
 import rjc.jplanner.plan.schedule.AllocationStore;
+import rjc.jplanner.plan.schedule.TaskResult;
 import rjc.jplanner.plan.tasks.Task;
 import rjc.jplanner.plan.tasks.Tasks;
 import rjc.table.Utils;
+import rjc.table.data.types.Date;
 import rjc.table.data.types.DateTime;
 import rjc.table.data.types.TimeInterval;
 
@@ -249,6 +254,79 @@ public class Plan
     return m_scheduleRevision;
   }
 
+  /*************************************** publishSchedule ****************************************/
+  public void publishSchedule( Map<Task, TaskResult> results, AllocationStore allocations, boolean measured,
+      ScheduleOutcome outcome, String reason, boolean stale )
+  {
+    // validate the complete update before installing any retained fields
+    validateScheduleOutcome( outcome, reason );
+    Objects.requireNonNull( allocations, "allocations" );
+    if ( !measured && allocations.size() != 0 )
+      throw new IllegalArgumentException( "Allocation rows require measured results" );
+
+    var hierarchy = tasks.buildHierarchy();
+    var leaves = Collections.newSetFromMap( new IdentityHashMap<Task, Boolean>() );
+    boolean emptyProject = !hierarchy.hasChildren( 0 );
+    int count = 0;
+    for ( int row = 0; row < tasks.size(); row++ )
+    {
+      Task task = tasks.get( row );
+      if ( row != 0 && task.isBlank() )
+        continue;
+      TaskResult result = results.get( task );
+      if ( result == null )
+        throw new IllegalArgumentException( "Missing schedule result for task " + row );
+      boolean summary = row == 0 || hierarchy.hasChildren( row );
+      if ( !summary )
+        leaves.add( task );
+      result.validateIntrinsic( row );
+      if ( !stale )
+        result.validateAgainstInputs( task, row, summary, outcome == ScheduleOutcome.COMPLETE, emptyProject );
+      count++;
+    }
+    if ( results.size() != count )
+      throw new IllegalArgumentException( "Schedule results include tasks outside this plan's active outline" );
+
+    // check captured identities, including the reserved Unassigned slot
+    for ( int index = 0; index < allocations.getTaskParticipantCount(); index++ )
+      if ( !leaves.contains( allocations.getTaskParticipant( index ) ) )
+        throw new IllegalArgumentException( "Allocation must refer to a live leaf task" );
+    if ( allocations.getResourceParticipantCount() != 0 )
+    {
+      if ( resources.isEmpty() || allocations.getResourceParticipant( 0 ) != resources.get( 0 ) )
+        throw new IllegalArgumentException( "Allocation results require the Unassigned resource" );
+      var named = Collections.newSetFromMap( new IdentityHashMap<Resource, Boolean>() );
+      for ( int row = 1; row < resources.size(); row++ )
+        if ( !resources.get( row ).isBlank() )
+          named.add( resources.get( row ) );
+      for ( int index = 1; index < allocations.getResourceParticipantCount(); index++ )
+        if ( !named.contains( allocations.getResourceParticipant( index ) ) )
+          throw new IllegalArgumentException( "Allocation must refer to a live named resource" );
+      if ( !stale )
+      {
+        var unassigned = allocations.getAllocations( resources.get( 0 ) );
+        for ( int row = 0; row < unassigned.size(); row++ )
+          if ( unassigned.getTask( row ).getValue( Task.FIELD.Resources.ordinal() ) != null )
+            throw new IllegalArgumentException( "Unassigned capacity requires an unassigned task" );
+      }
+    }
+
+    // apply summary timing and preserve fixed leaf inputs before advertising the result
+    for ( int row = 0; row < tasks.size(); row++ )
+    {
+      Task task = tasks.get( row );
+      if ( row != 0 && task.isBlank() )
+        continue;
+      TaskResult result = results.get( task );
+      tasks.setScheduledTiming( row, hierarchy, result.timing(), stale );
+      task.setCalculatedValues( result.values() );
+      task.setWarnings( result.warnings() );
+    }
+    m_allocations = allocations;
+    m_hasAllocationResults = measured;
+    recordScheduleOutcome( outcome, reason, stale );
+  }
+
   /************************************ resetCalculatedResults ***********************************/
   public void resetCalculatedResults()
   {
@@ -288,9 +366,15 @@ public class Plan
   /************************************* setScheduleOutcome **************************************/
   public void setScheduleOutcome( ScheduleOutcome outcome, String reason )
   {
-    // record the validated outcome of a scheduling attempt and mark it current
+    // record the outcome of an aborted attempt or an independently prepared result
+    validateScheduleOutcome( outcome, reason );
+    recordScheduleOutcome( outcome, reason, false );
+  }
 
-    // validate all metadata before changing the recorded outcome or freshness
+  /************************************ validateScheduleOutcome **********************************/
+  private static void validateScheduleOutcome( ScheduleOutcome outcome, String reason )
+  {
+    // require outcome metadata to be coherent before any schedule fields are changed
     Objects.requireNonNull( outcome, "outcome" );
     if ( outcome == ScheduleOutcome.NONE )
       throw new IllegalArgumentException( "Use resetCalculatedResults to clear a scheduling result" );
@@ -298,12 +382,16 @@ public class Plan
       throw new IllegalArgumentException( "A complete scheduling outcome must not have a partial reason" );
     if ( outcome == ScheduleOutcome.PARTIAL && ( reason == null || reason.isBlank() ) )
       throw new IllegalArgumentException( "A partial scheduling outcome requires a reason" );
+  }
 
-    // the caller must install and validate the actual result before recording its final outcome
+  /************************************* recordScheduleOutcome ***********************************/
+  private void recordScheduleOutcome( ScheduleOutcome outcome, String reason, boolean stale )
+  {
+    // update the revision once the result and its freshness have been installed
     m_scheduleOutcome = outcome;
     m_scheduleReason = reason;
     m_preflightFailure = null;
-    m_scheduleOutOfDate = false;
+    m_scheduleOutOfDate = stale;
     m_scheduleRevision++;
   }
 
@@ -490,13 +578,35 @@ public class Plan
   /*************************************** setDateTimeFormat *************************************/
   public void setDateTimeFormat( String DTformat )
   {
+    // store only formats that can display a date-time
+    validateDateTimeFormat( DTformat );
     m_datetimeFormat = DTformat;
+  }
+
+  /************************************** validateDateTimeFormat **********************************/
+  public static void validateDateTimeFormat( String format )
+  {
+    // use the application formatter so XML and Plan Properties accept the same patterns
+    if ( format == null || format.isBlank() )
+      throw new IllegalArgumentException( "Date-time format is blank" );
+    DateTime.of( 2000, 1, 1, 12, 0, 0 ).format( format );
   }
 
   /**************************************** setDateFormat ****************************************/
   public void setDateFormat( String Dformat )
   {
+    // store only formats that can display a date without a time
+    validateDateFormat( Dformat );
     m_dateFormat = Dformat;
+  }
+
+  /**************************************** validateDateFormat ************************************/
+  public static void validateDateFormat( String format )
+  {
+    // validate using a date so patterns that require a time are rejected here
+    if ( format == null || format.isBlank() )
+      throw new IllegalArgumentException( "Date format is blank" );
+    Date.of( 2000, 1, 1 ).format( format );
   }
 
   /***************************************** setFilename *****************************************/
