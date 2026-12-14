@@ -30,7 +30,6 @@ import javafx.scene.Group;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
-import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
@@ -44,6 +43,7 @@ import javafx.stage.WindowEvent;
 import javafx.util.Duration;
 import rjc.jplanner.Main;
 import rjc.jplanner.gui.TimeSpanField;
+import rjc.jplanner.gui.reports.ReportResourcePicker.ResourceChoice;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.TimeSpan;
@@ -54,7 +54,6 @@ import rjc.table.control.DateField;
 import rjc.table.data.types.Date;
 import rjc.table.data.types.DateTime;
 import rjc.table.view.TableView;
-import rjc.table.view.axis.TableAxis;
 import rjc.table.view.cell.CellDrawer;
 
 /*************************************************************************************************/
@@ -65,20 +64,8 @@ public final class ResourceAvailabilityWindow extends Stage
 {
   private static final int PAGE_SIZE = 2500; // summary rows on one page
 
-  // resource identity and the text used in the resource picker
-  private record ResourceChoice( Resource resource, String label )
-  {
-    /****************************************** toString *****************************************/
-    @Override
-    public String toString()
-    {
-      // show the display label in the picker
-      return label;
-    }
-  }
-
   // validated filter values for the current results
-  private record Filters( ResourceChoice resource, Date from, Date through, BigDecimal spare, TimeSpan workingTime )
+  private record Filters( Resource resource, Date from, Date through, BigDecimal spare, TimeSpan workingTime )
   {
   }
 
@@ -137,7 +124,7 @@ public final class ResourceAvailabilityWindow extends Stage
   private final TableView                m_table;                                                        // existing JTableFX table
   private final OptionalDateField        m_from        = new OptionalDateField();                        // inclusive lower date, blank for no bound
   private final OptionalDateField        m_through     = new OptionalDateField();                        // inclusive upper date, blank for no bound
-  private final ComboBox<ResourceChoice> m_resource    = new ComboBox<>();                               // selected resource or all named resources
+  private final ReportResourcePicker     m_resource    = new ReportResourcePicker( false );              // selected resource or all named resources
   private final TextField                m_spare       = new TextField( "0.00" );                        // minimum spare capacity per row
   private final TimeSpanField            m_workingTime = new TimeSpanField();                            // minimum working time per finite row
   private final Label                    m_status      = new Label();                                    // schedule or validation status
@@ -148,7 +135,6 @@ public final class ResourceAvailabilityWindow extends Stage
   private final PauseTransition          m_filterDelay = new PauseTransition( Duration.millis( 180 ) );  // wait for typing
   private final List<List<Slot>>         m_pages       = new ArrayList<>();                              // pages already visited under these filters
 
-  private boolean                        m_refreshingResources;                                          // suppress selection changes while refreshing the picker
   private ResourceAvailability           m_results;                                                      // calculation positioned at the next unread row
   private Filters                        m_filters;                                                      // filters used to calculate the current results
   private Slot                           m_pending;                                                      // first unread row, or null when the result is exhausted
@@ -205,7 +191,7 @@ public final class ResourceAvailabilityWindow extends Stage
     }
     m_resource.valueProperty().addListener( ( _, _, _ ) ->
     {
-      if ( !m_refreshingResources )
+      if ( !m_resource.isRefreshing() )
         search();
     } );
     m_previous.setOnAction( _ -> showPage( m_page - 1 ) );
@@ -274,7 +260,7 @@ public final class ResourceAvailabilityWindow extends Stage
   public void refreshDisplay()
   {
     // update resource labels and date formats while preserving the current page
-    refreshResourceChoices();
+    m_resource.refresh( m_plan );
     m_table.redraw();
   }
 
@@ -282,45 +268,9 @@ public final class ResourceAvailabilityWindow extends Stage
   public void refresh()
   {
     // refresh the named resources and restart the report with the same filters
-    refreshResourceChoices();
+    m_resource.refresh( m_plan );
     m_filters = null;
     search();
-  }
-
-  /************************************* refreshResourceChoices **********************************/
-  private void refreshResourceChoices()
-  {
-    // keep the selected resource by identity when its display label changes
-    var selected = m_resource.getValue();
-    var all = new ResourceChoice( null, "All named resources" );
-    var choices = new ArrayList<ResourceChoice>();
-    choices.add( all );
-    var next = all;
-    for ( int row = 1; row < m_plan.getResources().size(); row++ )
-    {
-      var resource = m_plan.getResource( row );
-      if ( resource.isBlank() )
-        continue;
-
-      var choice = new ResourceChoice( resource, AllocationReportData.resourceLabel( m_plan, resource ) );
-      choices.add( choice );
-      if ( selected != null && selected.resource() == resource )
-        next = choice;
-    }
-
-    if ( !m_resource.getItems().equals( choices ) )
-    {
-      m_refreshingResources = true;
-      try
-      {
-        m_resource.getItems().setAll( choices );
-        m_resource.setValue( next );
-      }
-      finally
-      {
-        m_refreshingResources = false;
-      }
-    }
   }
 
   /******************************************** search *******************************************/
@@ -342,16 +292,16 @@ public final class ResourceAvailabilityWindow extends Stage
         if ( !m_workingTime.isValueValid() )
           throw new IllegalArgumentException( "Enter a valid minimum working time" );
 
-        var selected = m_resource.getValue();
+        Resource selected = m_resource.selectedResource();
         var workingTime = m_workingTime.getTimeSpan();
         var entered = new Filters( selected, from, through, spare, workingTime );
-        // keep the page when focus loss only reformats a filter
+        // keep the page when only the displayed filter text or resource label changes
         if ( entered.equals( m_filters ) )
           return;
 
-        var resources = selected == null || selected.resource() == null
+        var resources = selected == null
             ? m_resource.getItems().stream().skip( 1 ).map( ResourceChoice::resource ).toList()
-            : List.of( selected.resource() );
+            : List.of( selected );
         var calculation = new ResourceAvailability( m_plan, resources, from, through, spare, workingTime );
         pending = calculation.next();
         results = calculation;
@@ -419,9 +369,7 @@ public final class ResourceAvailabilityWindow extends Stage
     }
 
     m_page = page;
-    m_table.getSelection().clear();
-    m_table.getFocusCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
-    m_table.getSelectCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
+    ReportTable.clearSelection( m_table );
     m_data.showPage( m_pages.isEmpty() ? List.of() : m_pages.get( page ) );
     m_table.getVerticalScrollBar().setValue( 0 );
     // show paging controls only when there is a preceding or following page

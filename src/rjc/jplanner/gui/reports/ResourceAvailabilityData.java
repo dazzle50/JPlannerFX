@@ -69,7 +69,7 @@ final class ResourceAvailabilityData extends TableData
     var slot = m_rows.get( dataRow );
     return switch ( dataColumn )
     {
-      case 0 -> AllocationReportData.resourceLabel( m_plan, slot.resource() );
+      case 0 -> ReportTable.resourceLabel( m_plan, slot.resource() );
       case 1 -> slot.start();
       case 2 -> slot.end();
       case 3 -> slot.workingMillis() == null ? null : duration( slot.workingMillis() );

@@ -18,13 +18,10 @@
 
 package rjc.jplanner.plan.schedule;
 
-import java.util.Map;
 import java.util.Objects;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
-import rjc.jplanner.plan.tasks.Task;
-import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.table.Utils;
 import rjc.table.data.types.DateTime;
 
@@ -62,14 +59,7 @@ public final class Schedule
   public static void apply( Plan plan )
   {
     // apply the automatic run with bounded calendar and allocation work across the stored date range
-    apply( plan, true );
-  }
-
-  /******************************************** apply ********************************************/
-  static void apply( Plan plan, boolean compactAllocations )
-  {
-    // let benchmarks compare both recorders through the same automatic publication path
-    apply( plan, DateTime.MAX_VALUE, true, compactAllocations );
+    apply( plan, DateTime.MAX_VALUE, true );
   }
 
   /****************************************** schedule *******************************************/
@@ -77,11 +67,11 @@ public final class Schedule
   public static void schedule( Plan plan, DateTime limit )
   {
     // apply an attempt within the caller's inclusive horizon after workload admission
-    apply( plan, limit, false, true );
+    apply( plan, limit, false );
   }
 
   /******************************************** apply ********************************************/
-  private static void apply( Plan plan, DateTime limit, boolean countCalendarWork, boolean compactAllocations )
+  private static void apply( Plan plan, DateTime limit, boolean countCalendarWork )
   {
     // admit the run, calculate new results and publish one coherent attempt
     Objects.requireNonNull( plan, "plan" );
@@ -92,7 +82,7 @@ public final class Schedule
     TaskDateCalculation.AdmittedCalculation<TaskResult> admission;
     try
     {
-      calculation = TaskDateCalculation.forPlan( plan, countCalendarWork, compactAllocations );
+      calculation = TaskDateCalculation.forPlan( plan, countCalendarWork );
       admission = calculation.admitResultsWithProject( limit );
     }
     catch ( RuntimeException failure )
@@ -146,105 +136,6 @@ public final class Schedule
     plan.setScheduleOutcome( ScheduleOutcome.PARTIAL, reason );
     if ( cleanupFailed )
       plan.markScheduleOutOfDate();
-  }
-
-  /**************************************** stageTaskDates ***************************************/
-  // internal date staging only; callers must serialize model edits throughout this calculation.
-  static Map<Task, TaskTiming> stageTaskDates( Plan plan, DateTime limit )
-  {
-    // stage bounded task timing without changing live dates, statuses or allocations
-    Utils.trace( "SCHEDULE DATES begin", "limit=", limit );
-    try
-    {
-      Objects.requireNonNull( plan, "plan" );
-      Objects.requireNonNull( limit, "limit" );
-      var staged = new TaskDateCalculation( plan ).admitDates( limit ).calculate();
-      // retain the strict contract after considering independent work
-      if ( staged.firstFailure() != null )
-        throw staged.firstFailure();
-
-      Map<Task, TaskTiming> timing = staged.results();
-      Utils.trace( "SCHEDULE DATES complete", "tasks=", timing.size(), "limit=", limit, "applied=false" );
-      return timing;
-    }
-    catch ( RuntimeException failure )
-    {
-      Utils.trace( "SCHEDULE DATES failed", failure.getClass().getSimpleName(), failure.getMessage() );
-      throw failure;
-    }
-  }
-
-  /************************************ stagePartialTaskDates ************************************/
-  // internal date staging only; callers must serialize model edits throughout this calculation.
-  static Map<Task, TaskTiming> stagePartialTaskDates( Plan plan, DateTime limit )
-  {
-    // return reliable available dates and explanations without changing live results
-    Utils.trace( "SCHEDULE PARTIAL DATES begin", "limit=", limit );
-    try
-    {
-      Objects.requireNonNull( plan, "plan" );
-      Objects.requireNonNull( limit, "limit" );
-      var staged = new TaskDateCalculation( plan ).admitDates( limit ).calculate();
-      Map<Task, TaskTiming> timing = staged.results();
-      Utils.trace( staged.firstFailure() == null ? "SCHEDULE PARTIAL DATES complete" : "SCHEDULE PARTIAL DATES partial",
-          "tasks=", timing.size(), "limit=", limit, "applied=false" );
-      return timing;
-    }
-    catch ( RuntimeException failure )
-    {
-      Utils.trace( "SCHEDULE PARTIAL DATES failed", failure.getClass().getSimpleName(), failure.getMessage() );
-      throw failure;
-    }
-  }
-
-  /************************************** stageTaskResults ***************************************/
-  // strict internal staging; callers must serialize model edits throughout this calculation.
-  static Map<Task, TaskResult> stageTaskResults( Plan plan, DateTime limit )
-  {
-    // return the task fields from a complete staged result
-    return stageMeasuredTaskResults( plan, limit, false ).results();
-  }
-
-  /*********************************** stagePartialTaskResults ***********************************/
-  // retain validated partial fields and continue independent tasks without applying results.
-  static Map<Task, TaskResult> stagePartialTaskResults( Plan plan, DateTime limit )
-  {
-    // return the task fields from any validated staged result
-    return stageMeasuredTaskResults( plan, limit, true ).results();
-  }
-
-  /********************************** stageMeasuredTaskResults ***********************************/
-  static TaskDateCalculation.StagedResults<TaskResult> stageMeasuredTaskResults( Plan plan, DateTime limit,
-      boolean partial )
-  {
-    // stage task fields and their measured intervals together without applying them to the plan
-    Utils.trace( "SCHEDULE RESULTS begin", "limit=", limit, "partial=", partial );
-    try
-    {
-      Objects.requireNonNull( plan, "plan" );
-      Objects.requireNonNull( limit, "limit" );
-      var staged = new TaskDateCalculation( plan, false, true ).admitResults( limit ).calculate();
-      IllegalArgumentException failure = staged.firstFailure();
-      if ( failure != null && !partial )
-        throw failure;
-      Map<Task, TaskResult> results = staged.results();
-      Utils.trace( failure == null ? "SCHEDULE RESULTS complete" : "SCHEDULE RESULTS partial", "tasks=", results.size(),
-          "limit=", limit, "applied=false" );
-      return staged;
-    }
-    catch ( RuntimeException failure )
-    {
-      Utils.trace( "SCHEDULE RESULTS failed", failure.getClass().getSimpleName(), failure.getMessage() );
-      throw failure;
-    }
-  }
-
-  /**************************************** stagePlanResults **************************************/
-  static TaskDateCalculation.StagedResults<TaskResult> stagePlanResults( Plan plan, DateTime limit )
-  {
-    // stage leaf and summary results, including partial results, without changing the plan
-    var calculation = TaskDateCalculation.forPlan( plan, false );
-    return calculation.stagePlanResults( calculation.admitResultsWithProject( limit ) );
   }
 
 }

@@ -21,6 +21,7 @@ package rjc.jplanner.gui.reports;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import rjc.jplanner.plan.Plan;
+import rjc.jplanner.plan.resources.Resource;
 import rjc.table.data.types.DateTime;
 import rjc.table.data.types.Time;
 import rjc.table.signal.ObservableStatus;
@@ -28,6 +29,7 @@ import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.view.TableContextMenu;
 import rjc.table.view.TableContextMenu.TableMenuItems;
 import rjc.table.view.TableView;
+import rjc.table.view.axis.TableAxis;
 import rjc.table.view.cursor.Cursors;
 
 /*************************************************************************************************/
@@ -60,6 +62,40 @@ final class ReportTable
 
     table.setStatus( createStatus() );
     table.setFocusTraversable( true );
+  }
+
+  /*************************************** clearSelection ****************************************/
+  static void clearSelection( TableView table )
+  {
+    // discard selection positions before the table replaces its row mapping
+    table.getSelection().clear();
+    table.getFocusCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
+    table.getSelectCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
+  }
+
+  /**************************************** scheduleStatus ***************************************/
+  static String scheduleStatus( Plan plan )
+  {
+    // describe the published result and its freshness for reports that retain stale rows
+    String status = switch ( plan.getScheduleOutcome() )
+    {
+      case NONE -> "No schedule results";
+      case COMPLETE -> "Schedule complete";
+      case PARTIAL -> "Schedule partial";
+    };
+    return plan.isScheduleOutOfDate() ? "Out of date · " + status : status;
+  }
+
+  /**************************************** resourceLabel ****************************************/
+  static String resourceLabel( Plan plan, Resource resource )
+  {
+    // label the special resource and identify named resources by initials and name
+    if ( resource == plan.getResource( 0 ) )
+      return "Unassigned";
+
+    String initials = resource.getInitials();
+    String name = (String) resource.getValue( Resource.FIELD.Name.ordinal() );
+    return name == null || name.isBlank() ? initials : initials + " – " + name;
   }
 
   /***************************************** createStatus *****************************************/

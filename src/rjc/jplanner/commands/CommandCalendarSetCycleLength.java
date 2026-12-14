@@ -41,9 +41,9 @@ public class CommandCalendarSetCycleLength implements IUndoCommand
   /**************************************** constructor ******************************************/
   public CommandCalendarSetCycleLength( TableData tableData, int dataColumn, int newLength )
   {
-    // initialise private variables
+    // capture the old cycle so undo can restore the same day types
     var calendar = ( (PlanContext) tableData.getUserData() ).getPlan().getCalendar( dataColumn );
-    m_oldNormals = calendar.getNormals();
+    m_oldNormals = new ArrayList<>( calendar.getNormals() );
     m_newNormals = new ArrayList<DayType>( m_oldNormals );
     int oldLength = m_oldNormals.size();
 

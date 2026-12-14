@@ -99,9 +99,6 @@ public final class AllocationStore
     m_workMillis = builder.m_workMillis.length == size ? builder.m_workMillis
         : Arrays.copyOf( builder.m_workMillis, size );
     m_workDays = builder.m_workDays.length == size ? builder.m_workDays : Arrays.copyOf( builder.m_workDays, size );
-    for ( int row = 0; row < size; row++ )
-      if ( m_starts[row] == m_ends[row] )
-        throw new IllegalStateException( "Allocation row has no measured end: " + row );
 
     sortRows();
     m_taskOffsets = new int[m_tasks.length + 1];
@@ -518,7 +515,7 @@ public final class AllocationStore
     {
       // evaluate each candidate once and retain only canonical indexes for the matching rows
       if ( m_size == 0 )
-        return this;
+        return m_store.m_empty;
 
       var matching = new BitSet( m_size );
       for ( int index = 0; index < m_size; index++ )
@@ -668,15 +665,6 @@ public final class AllocationStore
       validateIntervalStart( task, resource, start, quantity );
       validateMeasuredEnd( resource, start, end, workMillis, workDays );
       return appendInterval( task, resource, start, end, quantity, workMillis, workDays );
-    }
-
-    /***************************************** openInterval ****************************************/
-    public int openInterval( int task, int resource, long start, double quantity )
-    {
-      // reserve a builder row with no measured end yet; progress must be supplied before building the store
-      checkActive();
-      validateIntervalStart( task, resource, start, quantity );
-      return appendInterval( task, resource, start, start, quantity, 0, 0 );
     }
 
     /**************************************** updateProgress ***************************************/

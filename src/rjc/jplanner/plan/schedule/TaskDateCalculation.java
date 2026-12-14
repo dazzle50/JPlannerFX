@@ -239,38 +239,63 @@ final class TaskDateCalculation
       return day != null && ( !m_task.usesResourceDays() || day.getEquivalentDayHundredths() > 0 );
     }
 
-    /*************************************** recordInterval ***************************************/
-    private void recordInterval( AllocationStore.Builder builder, NamedResource resource, long start, long end,
-        double productiveMillis, DayType day, boolean held )
+    /***************************************** recordWork *****************************************/
+    private void recordWork( AllocationStore.Builder builder, NamedResource resource, DayType day, long start, long end,
+        boolean clipped )
     {
-      // extend unchanged usage across incidental boundaries and isolate clipped or non-productive usage
-      double workMillis = productiveMillis * m_allocation100 / 100.0;
-      double weight = day.getEquivalentDayHundredths() / 100.0;
-      double workDays = workMillis / day.getWorkingMillis() * weight;
-      recordCredit( builder, resource, start, end, workMillis, workDays, day, held,
-          !held && productiveMillis != end - start );
+      // record whole milliseconds at the full grant and isolate a partly productive final millisecond
+      boolean exact = !m_exactAllocation.isZero();
+      double quantity = exact ? m_exactAllocation.doubleValue() : m_allocation100 / 100.0;
+      long wholeEnd = clipped ? end - 1 : end;
+      if ( start < wholeEnd )
+      {
+        long elapsed = wholeEnd - start;
+        double workMillis = exact ? m_exactAllocation.multiply( elapsed ).doubleValue()
+            : (double) elapsed * m_allocation100 / 100.0;
+        recordCredit( builder, resource, start, wholeEnd, workMillis, day, false, false, quantity );
+      }
+      if ( clipped )
+        recordCredit( builder, resource, wholeEnd, end, finalWorkCredit( exact ), day, false, true, quantity );
+    }
+
+    /*************************************** finalWorkCredit **************************************/
+    private double finalWorkCredit( boolean exact )
+    {
+      // use the completion clock's fractional credit and keep exact grants through multiplication
+      if ( m_task.m_exactWorkTarget != null )
+      {
+        ExactFraction grant = exact ? m_exactAllocation : ExactFraction.of( m_allocation100, 100 );
+        return grant.multiply( m_task.m_exactUpdate.finalFraction() ).doubleValue();
+      }
+      if ( m_task.m_workTarget != null )
+        return m_task.m_finalWorkFraction.credit( m_allocation100 );
+
+      return exact ? m_exactAllocation.doubleValue() * m_task.m_finishFraction
+          : m_task.m_finishFraction * m_allocation100 / 100.0;
+    }
+
+    /***************************************** recordHold *****************************************/
+    private void recordHold( AllocationStore.Builder builder, NamedResource resource, DayType day, long start,
+        long end )
+    {
+      // keep the last grant occupied through rounding with zero work credit
+      double quantity = m_exactAllocation.isZero() ? m_allocation100 / 100.0 : m_exactAllocation.doubleValue();
+      recordCredit( builder, resource, start, end, 0.0, day, true, false, quantity );
     }
 
     /**************************************** recordCredit ****************************************/
     private void recordCredit( AllocationStore.Builder builder, NamedResource resource, long start, long end,
-        double workMillis, double workDays, DayType day, boolean held, boolean clipped )
-    {
-      // convert named-resource quantities after calculating work in hundredths
-      recordCredit( builder, resource, start, end, workMillis, workDays, day, held, clipped, m_allocation100 / 100.0 );
-    }
-
-    /**************************************** recordCredit ****************************************/
-    private void recordCredit( AllocationStore.Builder builder, NamedResource resource, long start, long end,
-        double workMillis, double workDays, DayType day, boolean held, boolean clipped, double quantity )
+        double workMillis, DayType day, boolean held, boolean clipped, double quantity )
     {
       // extend only like measurements, keeping clipped work isolated on both sides
       int weight = held ? 0 : day.getEquivalentDayHundredths();
       int dayMillis = day.getWorkingMillis();
+      double workDays = workMillis / dayMillis * ( weight / 100.0 );
       WorkingGaps gaps = resource.gaps();
       if ( m_row >= 0 && m_rowQuantity == quantity && m_held == held && !m_clipped && !clipped
           && (long) m_dayWeight * dayMillis == (long) weight * m_dayMillis
-          && ( gaps == null || m_exactAllocation.hasSameValue( m_rowGrant ) )
-          && ( m_end == start || gaps != null && m_end < start && gaps.isClosed( m_end, start ) ) )
+          && m_exactAllocation.hasSameValue( m_rowGrant )
+          && ( m_end == start || m_end < start && gaps.isClosed( m_end, start ) ) )
       {
         m_credit.add( workMillis, workDays );
         builder.updateProgress( m_row, end, m_credit.m_millis, m_credit.m_days );
@@ -1000,33 +1025,11 @@ final class TaskDateCalculation
           continue;
         NamedResource physical = resource.m_resource;
         for ( NamedAssignment assignment : resource.m_held )
-          if ( m_needsCoordinatedAllocation )
-            recordExactCredit( assignment, physical, day, start, end, 0.0, true, false );
-          else
-            assignment.recordInterval( m_builder, physical, start, end, 0, day, true );
+          assignment.recordHold( m_builder, physical, day, start, end );
 
         for ( NamedAssignment assignment : resource.m_working )
-        {
-          if ( !assignment.hasGrant() )
-            continue;
-
-          TaskState state = assignment.m_task;
-          if ( m_needsCoordinatedAllocation )
-            recordExactWork( assignment, physical, day, start, end );
-          else if ( state.isClippedFinish( end ) )
-          {
-            if ( state.hasWorkClock() )
-              creditFixedWork( assignment, physical, day, start, end );
-            else
-            {
-              if ( start < end - 1 )
-                assignment.recordInterval( m_builder, physical, start, end - 1, end - 1 - start, day, false );
-              assignment.recordInterval( m_builder, physical, end - 1, end, state.m_finishFraction, day, false );
-            }
-          }
-          else
-            assignment.recordInterval( m_builder, physical, start, end, end - start, day, false );
-        }
+          if ( assignment.hasGrant() )
+            assignment.recordWork( m_builder, physical, day, start, end, assignment.m_task.isClippedFinish( end ) );
       }
     }
 
@@ -1069,54 +1072,6 @@ final class TaskDateCalculation
                     TaskDateCalculation.this::reserveIntervalWork );
             }
         }
-    }
-
-    /**************************************** recordExactWork *************************************/
-    private void recordExactWork( NamedAssignment assignment, NamedResource resource, DayType day, long start,
-        long end )
-    {
-      // record the productive whole milliseconds and isolate a clipped last millisecond
-      TaskState state = assignment.m_task;
-      boolean clipped = state.isClippedFinish( end );
-      long wholeEnd = clipped ? end - 1 : end;
-      ExactFraction allocation = assignment.m_exactAllocation;
-      if ( start < wholeEnd )
-        recordExactCredit( assignment, resource, day, start, wholeEnd,
-            allocation.multiply( wholeEnd - start ).doubleValue(), false, false );
-      if ( clipped )
-      {
-        double work = state.m_exactWorkTarget == null ? allocation.doubleValue() * state.m_finishFraction
-            : allocation.multiply( state.m_exactUpdate.finalFraction() ).doubleValue();
-        recordExactCredit( assignment, resource, day, wholeEnd, end, work, false, true );
-      }
-    }
-
-    /*************************************** recordExactCredit ************************************/
-    private void recordExactCredit( NamedAssignment assignment, NamedResource resource, DayType day, long start,
-        long end, double work, boolean held, boolean clipped )
-    {
-      // convert measured work and the physical grant to the existing allocation-store quantities
-      double workDays = work / day.getWorkingMillis() * ( day.getEquivalentDayHundredths() / 100.0 );
-      assignment.recordCredit( m_builder, resource, start, end, work, workDays, day, held, clipped,
-          assignment.m_exactAllocation.doubleValue() );
-    }
-
-    /**************************************** creditFixedWork *************************************/
-    private void creditFixedWork( NamedAssignment assignment, NamedResource resource, DayType day, long start,
-        long end )
-    {
-      // isolate the final credit and convert it using this resource's own day weight
-      long lastMillis = end - 1;
-      if ( start < lastMillis )
-        assignment.recordInterval( m_builder, resource, start, lastMillis, lastMillis - start, day, false );
-
-      TaskState state = assignment.m_task;
-      double workMillis = state.m_exactWorkTarget == null
-          ? state.m_finalWorkFraction.credit( assignment.m_allocation100 )
-          : state.m_exactUpdate.finalFraction().multiply( ExactFraction.of( assignment.m_allocation100, 100 ) )
-              .doubleValue();
-      double workDays = workMillis / day.getWorkingMillis() * ( day.getEquivalentDayHundredths() / 100.0 );
-      assignment.recordCredit( m_builder, resource, lastMillis, end, workMillis, workDays, day, false, true );
     }
 
     /*************************************** finishPendingTask ************************************/
@@ -1394,26 +1349,19 @@ final class TaskDateCalculation
   TaskDateCalculation( Plan plan, boolean countCalendarWork, boolean measureAssignedWork )
   {
     // prepare a flat-plan calculation with optional assignment measurement
-    this( plan, countCalendarWork, measureAssignedWork, false, true );
+    this( plan, countCalendarWork, measureAssignedWork, false );
   }
 
   /******************************************* forPlan *******************************************/
   static TaskDateCalculation forPlan( Plan plan, boolean countCalendarWork )
   {
     // prepare a full plan attempt with allocation measurement and summary roll-ups
-    return forPlan( plan, countCalendarWork, true );
-  }
-
-  /******************************************* forPlan *******************************************/
-  static TaskDateCalculation forPlan( Plan plan, boolean countCalendarWork, boolean compactAllocations )
-  {
-    // allow regression comparisons with the continuous-row recorder through the same scheduling paths
-    return new TaskDateCalculation( plan, countCalendarWork, true, true, compactAllocations );
+    return new TaskDateCalculation( plan, countCalendarWork, true, true );
   }
 
   /***************************************** constructor *****************************************/
   private TaskDateCalculation( Plan plan, boolean countCalendarWork, boolean measureAssignedWork,
-      boolean includeSummaries, boolean compactAllocations )
+      boolean includeSummaries )
   {
     // prepare private working data without changing inputs or retained calculated results
     m_countCalendarWork = countCalendarWork;
@@ -1461,7 +1409,7 @@ final class TaskDateCalculation
 
     // capture supported inputs and count bounded calendar searches
     var namedResources = new IdentityHashMap<Resource, NamedResource>();
-    var workingGaps = compactAllocations ? new IdentityHashMap<Calendar, WorkingGaps>() : null;
+    var workingGaps = new IdentityHashMap<Calendar, WorkingGaps>();
     Set<Calendar> validatedCalendars = Collections.newSetFromMap( new IdentityHashMap<>() );
     validatedCalendars.add( calendar );
     long calendarWork = (long) calendar.getNormals().size() + calendar.getExceptions().size();
@@ -1927,7 +1875,7 @@ final class TaskDateCalculation
     Calendar calendar = resource.getCalendar();
     if ( calendar == null )
       calendar = plan.getDefaultCalendar();
-    var gaps = workingGaps == null ? null : workingGaps.computeIfAbsent( calendar, WorkingGaps::new );
+    var gaps = workingGaps.computeIfAbsent( calendar, WorkingGaps::new );
     return new NamedResource( resource, calendar, start, end, available, new ArrayList<>(), gaps );
   }
 
@@ -2489,20 +2437,14 @@ final class TaskDateCalculation
         for ( TimelineResource resource : active )
           if ( resource.m_workingDay != null )
           {
+            DayType day = resource.m_workingDay;
+            NamedResource physical = resource.m_resource;
             for ( NamedAssignment hold : resource.m_held )
-              recordGroupInterval( builder, hold, instant, next, 0.0, true );
+              hold.recordHold( builder, physical, day, instant, next );
             for ( NamedAssignment assignment : resource.m_working )
               if ( assignment.hasGrant() )
-              {
-                if ( assignment.m_task.isClippedFinish( next ) )
-                {
-                  if ( instant < next - 1 )
-                    recordGroupInterval( builder, assignment, instant, next - 1, next - 1 - instant, false );
-                  recordGroupInterval( builder, assignment, next - 1, next, assignment.m_task.m_finishFraction, false );
-                }
-                else
-                  recordGroupInterval( builder, assignment, instant, next, next - instant, false );
-              }
+                assignment.recordWork( builder, physical, day, instant, next,
+                    assignment.m_task.isClippedFinish( next ) );
           }
         instant = next;
       }
@@ -2589,23 +2531,6 @@ final class TaskDateCalculation
       resource.m_exactRemaining.reserveWork( grant, this::reserveIntervalWork );
       resource.m_exactRemaining = resource.m_exactRemaining.subtract( grant.min( resource.m_exactRemaining ) );
     }
-  }
-
-  /************************************** recordGroupInterval ************************************/
-  private void recordGroupInterval( AllocationStore.Builder builder, NamedAssignment assignment, long start, long end,
-      double productiveMillis, boolean held )
-  {
-    // keep fractional grants and credits at calculation precision for the physical resource
-    TimelineResource resource = assignment.m_timelineResource;
-    DayType day = resource.m_workingDay;
-    ExactFraction allocation = assignment.m_exactAllocation;
-    double quantity = allocation.doubleValue();
-    boolean clipped = !held && productiveMillis != end - start;
-    double workMillis = held ? 0.0
-        : clipped ? productiveMillis * quantity : allocation.multiply( end - start ).doubleValue();
-    double workDays = workMillis / day.getWorkingMillis() * ( day.getEquivalentDayHundredths() / 100.0 );
-    assignment.recordCredit( builder, resource.m_resource, start, end, workMillis, workDays, day, held, clipped,
-        quantity );
   }
 
   /************************************* createAllocationBuilder *********************************/
@@ -2751,22 +2676,14 @@ final class TaskDateCalculation
 
         // record only occupied working time; a rounding hold carries no work credit
         for ( NamedAssignment assignment : held )
-          assignment.recordInterval( builder, resource, start, end, 0.0, day, true );
+          assignment.recordHold( builder, resource, day, start, end );
         for ( NamedAssignment assignment : working )
         {
           // later ranked tasks also have zero allocation once the remaining capacity is spent
           if ( assignment.m_allocation100 == 0 )
             break;
-          TaskState state = assignment.m_task;
-          if ( workingAtEnd && state.isClippedFinish( end ) )
-          {
-            long finalMillis = end - 1;
-            if ( start < finalMillis )
-              assignment.recordInterval( builder, resource, start, finalMillis, finalMillis - start, day, false );
-            assignment.recordInterval( builder, resource, finalMillis, end, state.m_finishFraction, day, false );
-          }
-          else
-            assignment.recordInterval( builder, resource, start, end, end - start, day, false );
+          assignment.recordWork( builder, resource, day, start, end,
+              workingAtEnd && assignment.m_task.isClippedFinish( end ) );
         }
       }
       first = dayEnd;

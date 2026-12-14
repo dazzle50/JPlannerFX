@@ -25,89 +25,12 @@ import java.util.function.IntConsumer;
 import rjc.jplanner.plan.TimeSpan;
 
 /*************************************************************************************************/
-/******************* Measures duration and resource work over a supplied interval ****************/
+/******************* Converts time targets and tracks resource work to completion ****************/
 /*************************************************************************************************/
 
 final class IntervalProgress
 {
   private static final long MAX_EXACT_MILLIS = 1L << 53; // largest exact whole-millisecond double value
-
-  // work uses resource-milliseconds; entries follow the supplied allocation order.
-  static final class Measurement
-  {
-    private final long     m_durationMillis;     // project working milliseconds
-    private final double[] m_resourceWorkMillis; // privately owned resource contributions
-    private final double   m_workMillis;         // compensated total of resource contributions
-
-    /*************************************** constructor *****************************************/
-    private Measurement( long durationMillis, double[] resourceWorkMillis, double workMillis )
-    {
-      // retain measured duration, private per-resource credits and their compensated total
-      m_durationMillis = durationMillis;
-      m_resourceWorkMillis = resourceWorkMillis;
-      m_workMillis = workMillis;
-    }
-
-    /************************************* getDurationMillis *************************************/
-    long getDurationMillis()
-    {
-      // return measured project-working milliseconds, counted once independently of resource quantity
-      return m_durationMillis;
-    }
-
-    /************************************** getResourceCount *************************************/
-    int getResourceCount()
-    {
-      // return the number of resource credits in the original allocation order
-      return m_resourceWorkMillis.length;
-    }
-
-    /*********************************** getResourceWorkMillis ***********************************/
-    double getResourceWorkMillis( int index )
-    {
-      // return the measured resource-millisecond credit at this allocation position
-      return m_resourceWorkMillis[index];
-    }
-
-    /*************************************** getWorkMillis ***************************************/
-    double getWorkMillis()
-    {
-      // return credited resource-milliseconds without passing calculated work through input rounding
-      // defer aggregate overflow until the total is requested; individual resource work remains usable.
-      if ( !Double.isFinite( m_workMillis ) )
-        throw new ArithmeticException( "Total work exceeds the supported double range" );
-      return m_workMillis;
-    }
-  }
-
-  // completion is an offset from the supplied interval start; work is for the sole resource.
-  static final class WorkCompletion
-  {
-    private final long   m_completionOffsetMillis; // represented completion offset, or -1 when not reached
-    private final double m_workMillis;             // credited resource-milliseconds, clipped at completion
-
-    /*************************************** constructor *****************************************/
-    private WorkCompletion( long completionMillis, double workMillis )
-    {
-      // retain the completion offset or -1 together with the credited work for the sole resource
-      m_completionOffsetMillis = completionMillis;
-      m_workMillis = workMillis;
-    }
-
-    /********************************* getCompletionOffsetMillis *********************************/
-    long getCompletionOffsetMillis()
-    {
-      // return the completion offset from interval start, or -1 when the target was not reached
-      return m_completionOffsetMillis;
-    }
-
-    /*************************************** getWorkMillis ***************************************/
-    double getWorkMillis()
-    {
-      // return credited resource-milliseconds without passing calculated work through input rounding
-      return m_workMillis;
-    }
-  }
 
   // completion within a supplied interval and whether its last millisecond is partly productive.
   record WorkBoundary( long offsetMillis, boolean fractional )
@@ -138,22 +61,6 @@ final class IntervalProgress
         throw new IllegalArgumentException( "Work target must be non-negative and exactly representable" );
 
       m_remainingWork100 = targetWorkMillis * 100;
-    }
-
-    /************************************** measureInterval **************************************/
-    WorkCompletion measureInterval( long elapsedMillis, long rate100 )
-    {
-      // credit at most the target while retaining the exact remainder for later intervals
-      if ( elapsedMillis < 0 || elapsedMillis > MAX_EXACT_MILLIS )
-        throw new IllegalArgumentException( "Elapsed milliseconds must be non-negative and exactly representable" );
-      if ( rate100 < 0 )
-        throw new IllegalArgumentException( "Allocation must be non-negative" );
-
-      WorkBoundary completion = findCompletion( elapsedMillis, rate100 );
-      long credit100 = completion == null ? rate100 * elapsedMillis : m_remainingWork100;
-      m_remainingWork100 -= credit100;
-      double workMillis = credit100 / 100 + ( credit100 % 100 ) / 100.0;
-      return new WorkCompletion( completion == null ? -1 : completion.offsetMillis(), workMillis );
     }
 
     /************************************** findCompletion ****************************************/
@@ -249,7 +156,7 @@ final class IntervalProgress
   /***************************************** constructor *****************************************/
   private IntervalProgress()
   {
-    // use static measurements without retaining progress between supplied intervals
+    // keep progression state in the individual work clocks
   }
 
   /**************************************** toTargetMillis ***************************************/
@@ -268,69 +175,5 @@ final class IntervalProgress
 
     // even the maximum hour quantity fits within the exact millisecond range
     return (long) target.getQuantity() * millisPerQuantity;
-  }
-
-  /*************************************** measureInterval ***************************************/
-  // callers supply [start, end) with unchanged calendar state and allocations after resource restrictions.
-  // this measures the whole interval; target clipping and resource-release dates are calculated separately.
-  static Measurement measureInterval( long elapsedMillis, boolean projectWorking, double[] allocations )
-  {
-    // measure duration and per-resource work across the entire supplied interval with constant allocations
-    Objects.requireNonNull( allocations, "allocations" );
-    if ( elapsedMillis < 0 || elapsedMillis > MAX_EXACT_MILLIS )
-      throw new IllegalArgumentException( "Elapsed milliseconds must be non-negative and exactly representable" );
-
-    double[] work = new double[allocations.length];
-    double sum = 0.0, correction = 0.0;
-    for ( int resource = 0; resource < allocations.length; resource++ )
-    {
-      double allocation = allocations[resource];
-      // validate even empty intervals and project-calendar gaps; resources have independent work clocks.
-      if ( !Double.isFinite( allocation ) || allocation < 0.0 )
-        throw new IllegalArgumentException( "Allocation must be finite and non-negative" );
-
-      work[resource] = allocation * elapsedMillis;
-      if ( !Double.isFinite( work[resource] ) )
-        throw new ArithmeticException( "Resource work exceeds the supported double range" );
-
-      // compensate in the calculation loop so small contributions survive without another array scan.
-      double contribution = work[resource];
-      double next = sum + contribution;
-      correction += sum >= contribution ? ( sum - next ) + contribution : ( contribution - next ) + sum;
-      sum = next;
-    }
-
-    return new Measurement( projectWorking ? elapsedMillis : 0, work, sum + correction );
-  }
-
-  /*********************************** measureToDurationTarget ***********************************/
-  // targetDurationMillis is the remaining project working duration at the supplied interval start.
-  // exact durationMillis equality with that target establishes completion at the same offset, including zero.
-  static Measurement measureToDurationTarget( long elapsedMillis, long targetDurationMillis, boolean projectWorking,
-      double[] allocations )
-  {
-    // measure interval progress clipped at the remaining project-working-duration target
-    // validate the original interval before clipping so a short target cannot hide an invalid elapsed value.
-    if ( elapsedMillis < 0 || elapsedMillis > MAX_EXACT_MILLIS )
-      throw new IllegalArgumentException( "Elapsed milliseconds must be non-negative and exactly representable" );
-    if ( targetDurationMillis < 0 || targetDurationMillis > MAX_EXACT_MILLIS )
-      throw new IllegalArgumentException( "Duration target must be non-negative and exactly representable" );
-
-    // instantaneous tasks receive no work; positive targets allow resource work throughout project-calendar gaps.
-    long productiveMillis = elapsedMillis;
-    if ( targetDurationMillis == 0 )
-      productiveMillis = 0;
-    else if ( projectWorking )
-      productiveMillis = Math.min( elapsedMillis, targetDurationMillis );
-
-    // calculation validates every allocation even when clipping leaves no productive time.
-    return measureInterval( productiveMillis, projectWorking, allocations );
-  }
-
-  /************************************* measureToWorkTarget *************************************/
-  static WorkCompletion measureToWorkTarget( long elapsedMillis, long targetWorkMillis, long allocation100 )
-  {
-    // measure one interval against a fresh target using the same boundary and credit rules
-    return new WorkTarget( targetWorkMillis ).measureInterval( elapsedMillis, allocation100 );
   }
 }

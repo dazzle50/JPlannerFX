@@ -20,7 +20,9 @@ package rjc.jplanner.plan.calendars;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import rjc.jplanner.plan.days.DayType;
@@ -57,11 +59,18 @@ public class Calendar implements WorkingCalendar
   /**************************************** constructor ******************************************/
   public Calendar( String name, Date date, DayType... normal )
   {
-    // construct new calendar
+    // construct a repeating calendar with no dated overrides
+    this( name, date, Arrays.asList( normal ), Map.of() );
+  }
+
+  /**************************************** constructor ******************************************/
+  public Calendar( String name, Date date, List<DayType> normals, Map<Date, DayType> exceptions )
+  {
+    // copy the supplied cycle and overrides before the calendar is installed in a plan
     m_name = name;
     m_cycleAnchor = date;
-    m_normal = new ArrayList<>( Arrays.asList( normal ) );
-    m_exceptions = new HashMap<>();
+    m_normal = new ArrayList<>( normals );
+    m_exceptions = new HashMap<>( exceptions );
   }
 
   /**************************************** validatedName ****************************************/
@@ -75,7 +84,7 @@ public class Calendar implements WorkingCalendar
   }
 
   /**************************************** addException *****************************************/
-  public void addException( int day, int month, int year, DayType daytype )
+  void addException( int day, int month, int year, DayType daytype )
   {
     // add exception to this calendar
     m_exceptions.put( Date.of( year, month, day ), daytype );
@@ -106,15 +115,17 @@ public class Calendar implements WorkingCalendar
   }
 
   /***************************************** getNormals ******************************************/
-  public ArrayList<DayType> getNormals()
+  public List<DayType> getNormals()
   {
-    return m_normal;
+    // expose the cycle for reading, with edits routed through the owning calendar list
+    return Collections.unmodifiableList( m_normal );
   }
 
   /**************************************** getExceptions ****************************************/
-  public HashMap<Date, DayType> getExceptions()
+  public Map<Date, DayType> getExceptions()
   {
-    return m_exceptions;
+    // expose overrides for reading, with edits routed through the owning calendar list
+    return Collections.unmodifiableMap( m_exceptions );
   }
 
   /******************************************* getValue ******************************************/
@@ -149,7 +160,7 @@ public class Calendar implements WorkingCalendar
   }
 
   /****************************************** setValue *******************************************/
-  public String setValue( int field, Object newValue, boolean commit )
+  String setValue( int field, Object newValue, boolean commit )
   {
     // set/check field value and return null if successful/possible
     int normal = field >= FIELD.Normal.ordinal() ? field - FIELD.Normal.ordinal() : 0;
@@ -211,21 +222,22 @@ public class Calendar implements WorkingCalendar
           return null;
         }
 
-        // check new value is ArrayList<DayType> and reasonable size
-        try
+        // copy and validate the replacement before exposing any change to the cycle
+        if ( !( newValue instanceof List<?> normals ) )
+          return "Cycle must be a list of day types";
+        if ( normals.isEmpty() || normals.size() > 99 )
+          return "Array size not between 1 and 99";
+
+        var replacementNormals = new ArrayList<DayType>( normals.size() );
+        for ( var value : normals )
         {
-          @SuppressWarnings( "unchecked" )
-          var newNormal = (ArrayList<DayType>) newValue;
-          if ( newNormal.isEmpty() || newNormal.size() > 99 )
-            return "Array size not between 1 and 99";
-          if ( commit )
-            m_normal = newNormal;
-          return null;
+          if ( !( value instanceof DayType day ) )
+            return "Each cycle position requires a day type";
+          replacementNormals.add( day );
         }
-        catch ( Exception exception )
-        {
-          return "Invalid: " + Utils.objectsString( newValue ) + " [" + exception + "]";
-        }
+        if ( commit )
+          m_normal = replacementNormals;
+        return null;
 
       default:
         // setting normal day-types

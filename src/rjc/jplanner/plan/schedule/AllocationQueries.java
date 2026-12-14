@@ -74,17 +74,23 @@ public final class AllocationQueries
   /***************************************** occupiedRows ****************************************/
   public static AllocationStore.Selection occupiedRows( Plan plan, AllocationStore.Selection rows, long from, long to )
   {
-    // prefilter endpoints, then use each effective calendar once per query to test actual occupancy
+    // test row bounds before consulting the effective calendar, then retain only occupied rows
     requireCurrent( plan, rows.getStore() );
-    var candidates = rows.overlappingBounds( from, to );
+    if ( from >= to )
+      return rows.overlappingBounds( from, to );
+
     var calendars = new IdentityHashMap<Calendar, CalendarWindows>();
-    return candidates.retainRows( index ->
+    return rows.retainRows( index ->
     {
-      Calendar calendar = effectiveCalendar( plan, candidates.getResource( index ),
-          candidates.getResourceParticipantIndex( index ) );
+      long start = Math.max( from, rows.getStartMillis( index ) );
+      long end = Math.min( to, rows.getEndMillis( index ) );
+      if ( start >= end )
+        return false;
+
+      Calendar calendar = effectiveCalendar( plan, rows.getResource( index ),
+          rows.getResourceParticipantIndex( index ) );
       var windows = calendars.computeIfAbsent( calendar, CalendarWindows::new );
-      return windows.hasWorkingTime( Math.max( from, candidates.getStartMillis( index ) ),
-          Math.min( to, candidates.getEndMillis( index ) ) );
+      return windows.hasWorkingTime( start, end );
     } );
   }
 

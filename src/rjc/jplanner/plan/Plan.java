@@ -192,18 +192,10 @@ public class Plan
     return AllocationQueries.occupiedSegments( this, row, from, to );
   }
 
-  /**************************************** setAllocations ***************************************/
-  public void setAllocations( AllocationStore allocations )
-  {
-    // install together with other calculated state in the caller's complete scheduling update
-    m_allocations = Objects.requireNonNull( allocations, "allocations" );
-    m_hasAllocationResults = true;
-  }
-
   /************************************** hasAllocationResults ***********************************/
   public boolean hasAllocationResults()
   {
-    // distinguish a measured empty result from an older file with dates only
+    // distinguish a measured empty result from an attempt without allocation data
     return m_hasAllocationResults;
   }
 

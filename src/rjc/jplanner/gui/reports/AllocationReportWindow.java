@@ -20,13 +20,11 @@ package rjc.jplanner.gui.reports;
 
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
-import java.util.ArrayList;
 import java.util.Locale;
 
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
-import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseEvent;
@@ -35,7 +33,6 @@ import javafx.scene.layout.HBox;
 import javafx.stage.Stage;
 import rjc.jplanner.Main;
 import rjc.jplanner.plan.Plan;
-import rjc.jplanner.plan.resources.Resource;
 import rjc.table.data.types.DateTime;
 import rjc.table.view.TableView;
 import rjc.table.view.axis.TableAxis;
@@ -47,24 +44,11 @@ import rjc.table.view.cell.CellDrawer;
 
 public final class AllocationReportWindow extends Stage
 {
-  private final Plan                     m_plan;                              // plan shown for this window's lifetime
-  private final AllocationReportData     m_data;                              // data read by the report table
-  private final TableView                m_table;                             // table displaying retained allocation rows
-  private final ComboBox<ResourceChoice> m_resourceFilter = new ComboBox<>(); // resource to show, or all resources
-  private final Label                    m_status         = new Label();      // schedule status and empty-result message
-  private boolean                        m_refreshingFilter;                  // ignore selection events while replacing choices
-
-  // display choice bound to a resource identity, with null representing all resources
-  private record ResourceChoice( Resource resource, String label )
-  {
-    /***************************************** toString ******************************************/
-    @Override
-    public String toString()
-    {
-      // display the label in the picker and its popup
-      return label;
-    }
-  }
+  private final Plan                 m_plan;                                              // plan shown for this window's lifetime
+  private final AllocationReportData m_data;                                              // data read by the report table
+  private final TableView            m_table;                                             // table displaying retained allocation rows
+  private final ReportResourcePicker m_resourceFilter = new ReportResourcePicker( true ); // resource to show, or all resources
+  private final Label                m_status         = new Label();                      // schedule status and empty-result message
 
   /***************************************** constructor *****************************************/
   public AllocationReportWindow( Plan plan )
@@ -89,8 +73,8 @@ public final class AllocationReportWindow extends Stage
 
     m_resourceFilter.setOnAction( event ->
     {
-      if ( !m_refreshingFilter )
-        refreshTable();
+      if ( !m_resourceFilter.isRefreshing() )
+        refreshTable( false );
     } );
     refresh();
   }
@@ -177,60 +161,21 @@ public final class AllocationReportWindow extends Stage
   /******************************************** refresh ******************************************/
   public void refresh()
   {
-    // preserve the selected resource by identity when refreshing the plan's resource choices
-    var selected = m_resourceFilter.getValue();
-    var choices = new ArrayList<ResourceChoice>();
-    var all = new ResourceChoice( null, "All resources" );
-    choices.add( all );
-    var next = all;
-    for ( int row = 0; row < m_plan.getResources().size(); row++ )
-    {
-      Resource resource = m_plan.getResource( row );
-      // older files can leave the reserved Unassigned resource blank
-      if ( row == 0 || !resource.isBlank() )
-      {
-        var choice = new ResourceChoice( resource, AllocationReportData.resourceLabel( m_plan, resource ) );
-        choices.add( choice );
-        if ( selected != null && selected.resource() == resource )
-          next = choice;
-      }
-    }
-
-    if ( !m_resourceFilter.getItems().equals( choices ) )
-    {
-      m_refreshingFilter = true;
-      try
-      {
-        m_resourceFilter.getItems().setAll( choices );
-        m_resourceFilter.setValue( next );
-      }
-      finally
-      {
-        m_refreshingFilter = false;
-      }
-    }
-    refreshTable();
+    // update plan data and resource choices before applying the selected filter
+    m_resourceFilter.refresh( m_plan );
+    refreshTable( true );
   }
 
   /***************************************** refreshTable ****************************************/
-  private void refreshTable()
+  private void refreshTable( boolean refreshPlanData )
   {
     // clear cell positions before replacing the rows selected by the current resource filter
-    m_table.getSelection().clear();
-    m_table.getFocusCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
-    m_table.getSelectCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
+    ReportTable.clearSelection( m_table );
+    if ( refreshPlanData )
+      m_data.refresh();
+    m_data.filter( m_resourceFilter.selectedResource() );
 
-    var choice = m_resourceFilter.getValue();
-    m_data.refresh( choice == null ? null : choice.resource() );
-    String status = switch ( m_plan.getScheduleOutcome() )
-    {
-      case NONE -> "No schedule results";
-      case COMPLETE -> "Schedule complete";
-      case PARTIAL -> "Schedule partial";
-    };
-
-    if ( m_plan.isScheduleOutOfDate() )
-      status = "Out of date · " + status;
+    String status = ReportTable.scheduleStatus( m_plan );
     if ( m_data.getRowCount() == 0 && m_plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
       status += m_plan.hasAllocationResults() ? " · No recorded allocations" : " · Allocation results unavailable";
 

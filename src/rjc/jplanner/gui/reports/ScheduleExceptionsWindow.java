@@ -38,7 +38,6 @@ import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.table.data.types.DateTime;
 import rjc.table.view.TableView;
-import rjc.table.view.axis.TableAxis;
 import rjc.table.view.cell.CellDrawer;
 
 /*************************************************************************************************/
@@ -151,14 +150,7 @@ public final class ScheduleExceptionsWindow extends Stage
   {
     // refresh the retained diagnostics and keep the active filters
     refreshPreflightFailure();
-    String status = switch ( m_plan.getScheduleOutcome() )
-    {
-      case NONE -> "No schedule results";
-      case COMPLETE -> "Schedule complete";
-      case PARTIAL -> "Schedule partial";
-    };
-    if ( m_plan.isScheduleOutOfDate() )
-      status = "Out of date · " + status;
+    String status = ReportTable.scheduleStatus( m_plan );
     String reason = m_plan.getScheduleReason();
     m_status.setText( reason == null ? status : status + "\n" + reason );
 
@@ -181,9 +173,7 @@ public final class ScheduleExceptionsWindow extends Stage
   private void applyFilters()
   {
     // replace the displayed rows and discard any selection from the previous row mapping
-    m_table.getSelection().clear();
-    m_table.getFocusCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
-    m_table.getSelectCell().setPosition( TableAxis.INVALID, TableAxis.INVALID );
+    ReportTable.clearSelection( m_table );
     m_data.applyFilter( m_filter.getValue(), m_summaries.isSelected(), m_search.getText() );
     m_empty.setVisible( m_data.getRowCount() == 0 && m_plan.getScheduleOutcome() != ScheduleOutcome.NONE );
     m_empty.setText( m_data.hasExceptions() ? "No exceptions match the filters" : "No schedule exceptions" );

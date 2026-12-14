@@ -502,9 +502,8 @@ final class XmlDayCalendarReader
       }
     }
 
-    var calendar = new Calendar( name, anchor );
-    String cycleError = calendar.setValue( Calendar.FIELD.Cycle.ordinal(), normalPosition, false );
-    if ( cycleError == null )
+    boolean validLength = normalPosition >= 1 && normalPosition <= 99;
+    if ( validLength )
     {
       for ( int slot = 0; slot < normalPosition; slot++ )
         if ( !normals.containsKey( slot ) )
@@ -513,18 +512,19 @@ final class XmlDayCalendarReader
           break;
         }
     }
-    if ( cycleError != null || brokenCycle )
+    if ( !validLength || brokenCycle )
     {
       report.record( saved.describe(), section, id, XmlLabels.XML_NORMAL,
-          cycleError == null ? "The saved repeating cycle has an unresolved or ambiguous slot"
-              : "Calendar requires a valid repeating cycle. " + cycleError,
+          validLength ? "The saved repeating cycle has an unresolved or ambiguous slot"
+              : "Calendar requires a valid repeating cycle. Value not between 1 and 99",
           "Excluded the calendar to preserve cycle alignment" );
       return null;
     }
 
+    var cycle = new ArrayList<DayType>( normalPosition );
     for ( int slot = 0; slot < normalPosition; slot++ )
-      calendar.getNormals().add( normals.get( slot ) );
-    calendar.getExceptions().putAll( exceptions );
+      cycle.add( normals.get( slot ) );
+    var calendar = new Calendar( name, anchor, cycle, exceptions );
     if ( changedExceptions || normals.values().stream().anyMatch( m_changedDays::contains )
         || exceptions.values().stream().anyMatch( m_changedDays::contains ) )
       m_changedCalendars.add( calendar );

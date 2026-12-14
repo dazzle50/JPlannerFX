@@ -60,9 +60,9 @@ final class AllocationReportData extends TableData
   }
 
   /******************************************** refresh ******************************************/
-  void refresh( Resource resource )
+  void refresh()
   {
-    // install the latest result and apply the resource filter before notifying the table
+    // update the retained store and task numbers before the window reapplies its resource filter
     var store = m_plan.getAllocations();
     if ( store != m_store )
     {
@@ -88,9 +88,14 @@ final class AllocationReportData extends TableData
     var tasks = m_plan.getTasks();
     for ( int number = 0; number < tasks.size(); number++ )
       m_taskNumbers.put( tasks.get( number ), number );
+  }
 
-    m_filtered = resource == null ? null : store.getAllocations( resource );
-    setRowCount( m_filtered == null ? store.size() : m_filtered.size() );
+  /********************************************* filter ******************************************/
+  void filter( Resource resource )
+  {
+    // show the selected slice using the task numbers already captured by the report refresh
+    m_filtered = resource == null ? null : m_store.getAllocations( resource );
+    setRowCount( m_filtered == null ? m_store.size() : m_filtered.size() );
     signalTableChanged();
   }
 
@@ -107,7 +112,7 @@ final class AllocationReportData extends TableData
     int row = getStoreRow( dataRow );
     return switch ( dataColumn )
     {
-      case 0 -> resourceLabel( m_plan, m_store.getResource( row ) );
+      case 0 -> ReportTable.resourceLabel( m_plan, m_store.getResource( row ) );
       case 1 -> taskLabel( m_store.getTask( row ) );
       case 2 -> DateTime.ofSerialMilliseconds( m_store.getStartMillis( row ) );
       case 3 -> DateTime.ofSerialMilliseconds( m_store.getEndMillis( row ) );
@@ -129,18 +134,6 @@ final class AllocationReportData extends TableData
     if ( group < 0 )
       group = -group - 2;
     return m_groups.get( group ).getRowIndex( row - m_groupStarts[group] );
-  }
-
-  /**************************************** resourceLabel ****************************************/
-  static String resourceLabel( Plan plan, Resource resource )
-  {
-    // label the special resource and identify named resources by initials and name
-    if ( resource == plan.getResource( 0 ) )
-      return "Unassigned";
-
-    String initials = resource.getInitials();
-    String name = (String) resource.getValue( Resource.FIELD.Name.ordinal() );
-    return name == null || name.isBlank() ? initials : initials + " – " + name;
   }
 
   /****************************************** taskLabel ******************************************/
