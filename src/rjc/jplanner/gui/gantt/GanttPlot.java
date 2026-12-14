@@ -36,6 +36,7 @@ class GanttPlot extends Canvas
   private final ISignal[]     m_refreshSources;               // observed sources while the plot is attached
   private boolean             m_redrawRequested;              // whether a redraw is already queued
   private boolean             m_nonWorkingDaysVisible = true; // whether this view shades non-working days
+  private boolean             m_allocationVisible     = true; // whether task bar height shows combined allocation
 
   /**************************************** constructor ******************************************/
   public GanttPlot( TasksView view, GanttScale scale )
@@ -88,6 +89,24 @@ class GanttPlot extends Canvas
     redraw();
   }
 
+  /*********************************** isAllocationHeightVisible *********************************/
+  boolean isAllocationHeightVisible()
+  {
+    // report the current per-view task bar setting
+    return m_allocationVisible;
+  }
+
+  /********************************** setAllocationHeightVisible *********************************/
+  void setAllocationHeightVisible( boolean visible )
+  {
+    // change the task bar display without editing the plan
+    if ( m_allocationVisible == visible )
+      return;
+
+    m_allocationVisible = visible;
+    redraw();
+  }
+
   /******************************************* redraw ********************************************/
   public void redraw()
   {
@@ -99,7 +118,8 @@ class GanttPlot extends Canvas
     {
       m_redrawRequested = false;
       if ( getScene() != null && getWidth() > 0.0 && getHeight() > 0.0 )
-        m_renderer.draw( getGraphicsContext2D(), getWidth(), getHeight(), getLayoutY(), m_nonWorkingDaysVisible );
+        m_renderer.draw( getGraphicsContext2D(), getWidth(), getHeight(), getLayoutY(), m_nonWorkingDaysVisible,
+            m_allocationVisible );
     } );
   }
 }

@@ -18,24 +18,50 @@
 
 package rjc.jplanner.plan.schedule;
 
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.calendars.Calendar;
 import rjc.jplanner.plan.resources.Resource;
+import rjc.jplanner.plan.tasks.Task;
 import rjc.table.data.types.DateTime;
 
 /*************************************************************************************************/
-/********************** Occupied-time queries against a plan's current result ********************/
+/************************* Allocation queries against a plan's current result ********************/
 /*************************************************************************************************/
 
 public final class AllocationQueries
 {
   // one clipped half-open segment during which the row occupies capacity
   public record OccupiedSegment( DateTime start, DateTime end )
+  {
+  }
+
+  // one half-open span of positive combined named-resource capacity, in serial milliseconds
+  public record AllocationSpan( long start, long end, double quantity )
+  {
+  }
+
+  // combined allocation levels for display; gaps between spans have zero allocation
+  public record TaskAllocationProfile( List<AllocationSpan> spans, double peak )
+  {
+    /**************************************** constructor ******************************************/
+    public TaskAllocationProfile
+    {
+      // retain an immutable snapshot of the measured spans
+      spans = List.copyOf( spans );
+    }
+  }
+
+  // change in the displayed allocation total at one boundary
+  private record AllocationEvent( long time, BigDecimal change )
   {
   }
 
@@ -109,6 +135,96 @@ public final class AllocationQueries
         return segment;
       }
     };
+  }
+
+  /********************************* taskAllocationDisplayProfile ********************************/
+  public static TaskAllocationProfile taskAllocationDisplayProfile( Plan plan, Task task, long from, long to )
+  {
+    // use the stored allocation levels and carry them only across closures of the resource calendar
+    var rows = plan.getAllocations( task );
+    requireCurrent( plan, rows.getStore() );
+    if ( from > to )
+      throw new IllegalArgumentException( "Allocation window end precedes its start" );
+
+    var displayStart = task.getDisplayStart();
+    var displayEnd = task.getDisplayEnd();
+    if ( displayStart == null || displayEnd == null )
+      return new TaskAllocationProfile( List.of(), 0.0 );
+
+    from = Math.max( from, displayStart.toSerialMilliseconds() );
+    to = Math.min( to, displayEnd.toSerialMilliseconds() );
+    if ( from >= to )
+      return new TaskAllocationProfile( List.of(), 0.0 );
+
+    var calendars = new IdentityHashMap<Calendar, CalendarWindows>();
+    var nextStarts = new IdentityHashMap<Resource, Long>();
+    var events = new ArrayList<AllocationEvent>();
+
+    // visit rows in reverse so carrying a level cannot overlap the next row for the same resource
+    for ( int index = rows.size() - 1; index >= 0; index-- )
+    {
+      int participant = rows.getResourceParticipantIndex( index );
+      long start = rows.getStartMillis( index );
+      if ( participant == 0 || start >= to )
+        continue;
+
+      var resource = rows.getResource( index );
+      Long nextStart = nextStarts.put( resource, start );
+      long carryLimit = Math.min( to, resource.getEnd().toSerialMilliseconds() );
+      if ( nextStart != null )
+        carryLimit = Math.min( carryLimit, nextStart );
+
+      // an availability end is a change to usable capacity, even during a calendar closure
+      long end = rows.getEndMillis( index );
+      if ( end < carryLimit && carryLimit > from )
+      {
+        var calendar = effectiveCalendar( plan, resource, participant );
+        var windows = calendars.computeIfAbsent( calendar, CalendarWindows::new );
+        end = windows.firstWorkingInstant( end, carryLimit );
+      }
+
+      start = Math.max( from, start );
+      end = Math.min( to, end );
+      if ( start < end )
+      {
+        var quantity = BigDecimal.valueOf( rows.getQuantity( index ) );
+        events.add( new AllocationEvent( start, quantity ) );
+        events.add( new AllocationEvent( end, quantity.negate() ) );
+      }
+    }
+
+    return summarize( events );
+  }
+
+  /****************************************** summarize ******************************************/
+  private static TaskAllocationProfile summarize( List<AllocationEvent> events )
+  {
+    // batch coincident boundaries so a handoff cannot create a transient peak or split an equal span
+    events.sort( Comparator.comparingLong( AllocationEvent::time ) );
+    var spans = new ArrayList<AllocationSpan>();
+    var quantity = BigDecimal.ZERO;
+    var peak = BigDecimal.ZERO;
+    long start = 0L;
+    int index = 0;
+    while ( index < events.size() )
+    {
+      long time = events.get( index ).time();
+      var next = quantity;
+      do
+        next = next.add( events.get( index++ ).change() );
+      while ( index < events.size() && events.get( index ).time() == time );
+
+      if ( next.compareTo( quantity ) != 0 )
+      {
+        if ( quantity.signum() > 0 )
+          spans.add( new AllocationSpan( start, time, quantity.doubleValue() ) );
+        start = time;
+        quantity = next;
+        peak = peak.max( quantity );
+      }
+    }
+
+    return new TaskAllocationProfile( spans, peak.doubleValue() );
   }
 
   /**************************************** requireCurrent ***************************************/

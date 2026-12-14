@@ -52,22 +52,22 @@ import rjc.table.data.types.DateTime;
 
 final class XmlScheduleResults
 {
-  private static final String      RESULTS_VERSION = "3";                                                                                                                                       // calendar-backed
-                                                                                                                                                                                                // allocation
-                                                                                                                                                                                                // bounds
+  private static final String      RESULTS_VERSION = "3";                                                                                                                                                                                   // calendar-backed
+                                                                                                                                                                                                                                            // allocation
+                                                                                                                                                                                                                                            // bounds
   private static final Pattern     RESULT_DECIMAL  = Pattern
-      .compile( "([+-]?[0-9]+(?:\\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?" );                                                                                                                            // stored
-                                                                                                                                                                                                // quantities
-                                                                                                                                                                                                // and
-                                                                                                                                                                                                // credits
-  private static final Set<String> HEADER_FIELDS   = Set.of( XmlLabels.XML_VERSION, XmlLabels.XML_OUTCOME,                                                                                      // supported
-                                                                                                                                                                                                // cache
-                                                                                                                                                                                                // metadata
+      .compile( "([+-]?[0-9]+(?:\\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?" );                                                                                                                                                                        // stored
+                                                                                                                                                                                                                                            // quantities
+                                                                                                                                                                                                                                            // and
+                                                                                                                                                                                                                                            // credits
+  private static final Set<String> HEADER_FIELDS   = Set.of( XmlLabels.XML_VERSION, XmlLabels.XML_OUTCOME,                                                                                                                                  // supported
+                                                                                                                                                                                                                                            // cache
+                                                                                                                                                                                                                                            // metadata
       XmlLabels.XML_OUT_OF_DATE, XmlLabels.XML_REASON, XmlLabels.XML_ALLOCATIONS_MEASURED );
-  private static final Set<String> TASK_FIELDS     = Set.of( XmlLabels.XML_ID, XmlLabels.XML_START, XmlLabels.XML_END,                                                                          // supported
-                                                                                                                                                                                                // task
-                                                                                                                                                                                                // result
-                                                                                                                                                                                                // fields
+  private static final Set<String> TASK_FIELDS     = Set.of( XmlLabels.XML_ID, XmlLabels.XML_START, XmlLabels.XML_END,                                                                                                                      // supported
+                                                                                                                                                                                                                                            // task
+                                                                                                                                                                                                                                            // result
+                                                                                                                                                                                                                                            // fields
       XmlLabels.XML_ROUNDED_END, XmlLabels.XML_START_STATUS, XmlLabels.XML_END_STATUS, XmlLabels.XML_DURATION,
       XmlLabels.XML_DURATION_UNIT, XmlLabels.XML_WORK_MILLIS, XmlLabels.XML_WORK_DAYS, XmlLabels.XML_WARNINGS );
 

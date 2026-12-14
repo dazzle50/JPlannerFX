@@ -212,7 +212,11 @@ public class Gantt extends Region
     nonWorkingDays.setSelected( m_plot.isNonWorkingDaysVisible() );
     nonWorkingDays.setOnAction( event -> m_plot.setNonWorkingDaysVisible( nonWorkingDays.isSelected() ) );
 
-    return new ContextMenu( zoomIn, zoomOut, fit, new SeparatorMenuItem(), nonWorkingDays );
+    var allocationHeight = new CheckMenuItem( "Allocation height" );
+    allocationHeight.setSelected( m_plot.isAllocationHeightVisible() );
+    allocationHeight.setOnAction( event -> m_plot.setAllocationHeightVisible( allocationHeight.isSelected() ) );
+
+    return new ContextMenu( zoomIn, zoomOut, fit, new SeparatorMenuItem(), nonWorkingDays, allocationHeight );
   }
 
   /**************************************** getAxisCount *****************************************/

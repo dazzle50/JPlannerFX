@@ -23,12 +23,11 @@ import java.util.IdentityHashMap;
 import java.util.List;
 
 import javafx.scene.canvas.GraphicsContext;
-import javafx.scene.shape.StrokeLineCap;
-import javafx.scene.shape.StrokeLineJoin;
 import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.gui.tasks.TasksData;
 import rjc.jplanner.gui.tasks.TasksView;
 import rjc.jplanner.plan.Plan;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.calendars.Calendar;
 import rjc.jplanner.plan.tasks.Dependency.DependencyType;
 import rjc.jplanner.plan.tasks.Task;
@@ -43,14 +42,14 @@ import rjc.table.data.types.Time;
 
 class GanttRenderer
 {
-  private static final double SUMMARY_BAND_HEIGHT          = 3.0; // height of a summary's horizontal band
-  private static final double DEPENDENCY_CLEARANCE         = 6.0; // minimum space outside each attachment
-  private static final double DEPENDENCY_ARROW_LENGTH      = 4.0; // arrowhead length outside the target bar
-  private static final double DEPENDENCY_ARROW_HALF_HEIGHT = 2.0; // maximum arrowhead half-height
+  private static final double       SUMMARY_BAND_HEIGHT          = 3.0; // height of a summary's horizontal band
+  private static final double       DEPENDENCY_CLEARANCE         = 6.0; // minimum space outside each attachment
+  private static final int          DEPENDENCY_ARROW_HALF_HEIGHT = 2;   // maximum pixels above or below the shaft
 
-  private final Plan          m_plan;                             // plan owning this view's task rows and calendar
-  private final TasksView     m_view;                             // task data and visible table row geometry
-  private final GanttScale    m_scale;                            // horizontal date-time scaling
+  private final Plan                m_plan;                             // plan owning this view's task rows and calendar
+  private final TasksView           m_view;                             // task data and visible table row geometry
+  private final GanttScale          m_scale;                            // horizontal date-time scaling
+  private final GanttAllocationView m_allocations;                      // allocation profiles for this view
 
   // retain off-screen geometry so a dependency can cross the viewport without either bar on screen
   record TaskBar( Task task, double x, double y, double width, double height, double rowTop, double rowBottom,
@@ -71,10 +70,12 @@ class GanttRenderer
     m_plan = ( (PlanContext) view.getData().getUserData() ).getPlan();
     m_view = view;
     m_scale = scale;
+    m_allocations = new GanttAllocationView( m_plan, m_scale );
   }
 
   /********************************************* draw ********************************************/
-  public void draw( GraphicsContext gc, double width, double height, double plotTop, boolean nonWorkingDaysVisible )
+  public void draw( GraphicsContext gc, double width, double height, double plotTop, boolean nonWorkingDaysVisible,
+      boolean allocationHeightVisible )
   {
     // repaint the background before bars so edits and scrolling leave no old shapes
     gc.save();
@@ -97,7 +98,7 @@ class GanttRenderer
 
         var bars = layoutTasks( plotTop );
         drawDependencies( gc, bars, width, top, bottom );
-        drawTasks( gc, bars, width, top, bottom );
+        drawTasks( gc, bars, width, top, bottom, allocationHeightVisible );
         drawDeadlines( gc, width, top, bottom, plotTop );
       }
     }
@@ -181,15 +182,21 @@ class GanttRenderer
       int xs = m_scale.x( start );
       int xe = m_scale.x( end );
 
-      // retain a visible mark for positive intervals shorter than one pixel
+      // use the taller bar for ordinary tasks while leaving room in short rows
       double y = m_view.getRowStartY( row ) - plotTop;
-      double barHeight = Math.min( 10, rowHeight - 4 );
+      double barHeight = Math.min( summary || milestone ? 10 : 11, rowHeight - 4 );
+
+      // retain a visible mark for positive intervals shorter than one pixel
       double barWidth = milestone ? barHeight : Math.max( 1.0, (double) xe - xs );
       double barX = milestone ? xs - barWidth / 2.0 : xs;
 
+      // choose the lower pixel when an ordinary bar is centred between two pixels
+      double centredY = y + ( rowHeight - barHeight ) / 2.0;
+      double barY = Math.floor( centredY + ( summary ? 0.0 : 0.5 ) );
+
       // keep diamond tips and their dependency strokes on the same sharp half-pixel centre
-      double barY = milestone ? Math.floor( y + rowHeight / 2.0 ) + 0.5 - barHeight / 2.0
-          : Math.floor( y + ( rowHeight - barHeight ) / 2.0 );
+      if ( milestone )
+        barY = Math.floor( y + rowHeight / 2.0 ) + 0.5 - barHeight / 2.0;
       bars.add( new TaskBar( task, barX, barY, barWidth, barHeight, y, y + rowHeight, summary, milestone ) );
     }
     return bars;
@@ -203,11 +210,7 @@ class GanttRenderer
     for ( var bar : bars )
       byTask.put( bar.task(), bar );
 
-    gc.setStroke( Gantt.GANTT_DEPENDENCY );
     gc.setFill( Gantt.GANTT_DEPENDENCY );
-    gc.setLineWidth( 1.0 );
-    gc.setLineCap( StrokeLineCap.BUTT );
-    gc.setLineJoin( StrokeLineJoin.MITER );
 
     // reuse route coordinates rather than allocating a path object for each dependency
     double[] xs = new double[6];
@@ -239,16 +242,28 @@ class GanttRenderer
           minY = Math.min( minY, ys[point] );
           maxY = Math.max( maxY, ys[point] );
         }
-        // include stroke and arrowhead height when rejecting routes, including off-screen endpoints
+        // include shaft and arrowhead height when rejecting routes, including off-screen endpoints
         if ( maxX < -0.5 || minX > width + 0.5 || maxY < top - DEPENDENCY_ARROW_HALF_HEIGHT
             || minY > bottom + DEPENDENCY_ARROW_HALF_HEIGHT )
           continue;
 
-        gc.beginPath();
-        gc.moveTo( xs[0], ys[0] );
+        // fill whole pixels and share the corner pixel between adjoining segments
         for ( int point = 1; point < count; point++ )
-          gc.lineTo( xs[point], ys[point] );
-        gc.stroke();
+        {
+          if ( ys[point] == ys[point - 1] )
+          {
+            double left = Math.max( 0.0, Math.floor( Math.min( xs[point - 1], xs[point] ) ) );
+            double right = Math.min( Math.ceil( width ), Math.ceil( Math.max( xs[point - 1], xs[point] ) ) );
+            if ( right > left )
+              gc.fillRect( left, Math.floor( ys[point] ), right - left, 1.0 );
+          }
+          else
+          {
+            double upper = Math.floor( Math.min( ys[point - 1], ys[point] ) );
+            double lower = Math.ceil( Math.max( ys[point - 1], ys[point] ) );
+            gc.fillRect( Math.floor( xs[point] ), upper, 1.0, lower - upper );
+          }
+        }
 
         // clipping must not create an arrowhead at a viewport edge in place of the real target
         double x = xs[count - 1];
@@ -262,6 +277,7 @@ class GanttRenderer
   /*************************************** routeDependency ***************************************/
   static int routeDependency( TaskBar source, TaskBar target, DependencyType type, double[] xs, double[] ys )
   {
+    // route between the specified ends of the source and target bars
     boolean sourceStart = type == DependencyType.SS || type == DependencyType.SF;
     boolean targetStart = type == DependencyType.FS || type == DependencyType.SS;
     double sourceX = source.x() + ( sourceStart ? 0.0 : source.width() );
@@ -269,7 +285,7 @@ class GanttRenderer
     double sourceY = source.attachmentY();
     double targetY = target.attachmentY();
 
-    // half-pixel lanes keep one-pixel strokes sharp while preserving at least the requested clearance
+    // put lanes at pixel centres while preserving at least the requested clearance
     double sourceOutside = sourceX + ( sourceStart ? -1.0 : 1.0 ) * ( DEPENDENCY_CLEARANCE + 0.5 );
     double targetOutside = targetX + ( targetStart ? -1.0 : 1.0 ) * ( DEPENDENCY_CLEARANCE + 0.5 );
     xs[0] = sourceX;
@@ -309,19 +325,23 @@ class GanttRenderer
   /**************************************** drawArrowhead ****************************************/
   private void drawArrowhead( GraphicsContext gc, double x, double y, double direction, double rowHeight )
   {
-    double halfHeight = Math.min( DEPENDENCY_ARROW_HALF_HEIGHT, ( rowHeight - 4.0 ) / 2.0 );
-    double base = x - direction * DEPENDENCY_ARROW_LENGTH;
-    gc.beginPath();
-    gc.moveTo( x, y );
-    gc.lineTo( base, y - halfHeight );
-    gc.lineTo( base, y + halfHeight );
-    gc.closePath();
-    gc.fill();
+    // widen each column by one pixel above and below the shaft for 45-degree edges
+    int halfHeight = Math.min( DEPENDENCY_ARROW_HALF_HEIGHT, (int) ( ( rowHeight - 5.0 ) / 2.0 ) );
+    double tip = direction > 0.0 ? Math.ceil( x ) - 1.0 : Math.floor( x );
+    double centre = Math.floor( y );
+    for ( int column = 0; column <= halfHeight; column++ )
+      gc.fillRect( tip - direction * column, centre - column, 1, column * 2 + 1 );
   }
 
   /****************************************** drawTasks ******************************************/
-  private void drawTasks( GraphicsContext gc, List<TaskBar> bars, double width, double top, double bottom )
+  private void drawTasks( GraphicsContext gc, List<TaskBar> bars, double width, double top, double bottom,
+      boolean allocationHeightVisible )
   {
+    // use height profiles only when the whole schedule has current allocation measurements
+    boolean showProfiles = allocationHeightVisible && !m_plan.isScheduleOutOfDate()
+        && m_plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE && m_plan.hasAllocationResults();
+    m_allocations.refresh( showProfiles );
+
     for ( var bar : bars )
     {
       if ( bar.rowTop() >= bottom )
@@ -333,6 +353,8 @@ class GanttRenderer
         drawSummaryBar( gc, bar.x(), bar.y(), bar.width(), bar.height() );
       else if ( bar.milestone() )
         drawMilestone( gc, bar.x(), bar.y(), bar.height() );
+      else if ( showProfiles && bar.task().getValue( FIELD.Resources.ordinal() ) != null )
+        drawAllocationBar( gc, bar, width );
       else
         drawTaskBar( gc, bar.x(), bar.y(), bar.width(), bar.height() );
     }
@@ -348,22 +370,152 @@ class GanttRenderer
     gc.strokeRect( x + 0.5, y + 0.5, width - 1.0, height - 1.0 );
   }
 
+  /************************************** drawAllocationBar **************************************/
+  private void drawAllocationBar( GraphicsContext gc, TaskBar bar, double width )
+  {
+    // centre the measured steps in the existing task geometry and retain the scheduled span through gaps
+    int barStart = (int) bar.x();
+    int barEnd = (int) ( bar.x() + bar.width() );
+    int plotEnd = (int) width;
+    int centre = (int) Math.floor( bar.attachmentY() );
+    var profile = m_allocations.profile( bar.task(), barStart, barEnd, width );
+
+    // align fills and one-pixel edges to the same whole-pixel bounds as the normal rectangle
+    int fullHeight = (int) bar.height();
+    int barTop = (int) bar.y();
+    int parity = fullHeight % 2;
+    int previousEnd = Integer.MIN_VALUE;
+    int previousTop = 0;
+    int previousBottom = 0;
+    for ( var span : profile.spans() )
+    {
+      int start = (int) span.start();
+      int end = (int) span.end();
+      if ( end <= start )
+        continue;
+
+      // matching parity leaves an equal whole-pixel inset on either side of the centreline
+      double scaledHeight = fullHeight * ( span.quantity() / profile.peak() );
+      int height = Math.max( 2 - parity, 2 * (int) Math.round( ( scaledHeight - parity ) / 2.0 ) + parity );
+      int top = barTop + ( fullHeight - height ) / 2;
+      int bottom = top + height;
+      gc.setFill( Gantt.GANTT_TASK_FILL );
+      gc.fillRect( start, top, end - start, height );
+
+      gc.setFill( Gantt.GANTT_TASK_EDGE );
+      gc.fillRect( start, top, end - start, 1 );
+      gc.fillRect( start, bottom - 1, end - start, 1 );
+      if ( start == previousEnd )
+      {
+        // overlap the shorter outline by one row so the horizontal and vertical edges meet
+        if ( top != previousTop )
+        {
+          int x = top < previousTop ? start : start - 1;
+          int upper = Math.min( top, previousTop );
+          int lower = Math.max( bottom, previousBottom );
+          int edgeHeight = Math.abs( top - previousTop ) + 1;
+          gc.fillRect( x, upper, 1, edgeHeight );
+          gc.fillRect( x, lower - edgeHeight, 1, edgeHeight );
+        }
+      }
+      else
+      {
+        if ( previousEnd > 0 )
+          gc.fillRect( previousEnd - 1, previousTop, 1, previousBottom - previousTop );
+        drawAllocationGap( gc, barStart, Math.max( barStart, previousEnd ), start, centre, plotEnd,
+            previousEnd != Integer.MIN_VALUE, true );
+        gc.fillRect( start, top, 1, height );
+      }
+
+      previousEnd = end;
+      previousTop = top;
+      previousBottom = bottom;
+    }
+
+    if ( previousEnd > 0 )
+      gc.fillRect( previousEnd - 1, previousTop, 1, previousBottom - previousTop );
+    drawAllocationGap( gc, barStart, Math.max( barStart, previousEnd ), barEnd, centre, plotEnd,
+        previousEnd != Integer.MIN_VALUE, false );
+  }
+
+  /************************************** drawAllocationGap **************************************/
+  private void drawAllocationGap( GraphicsContext gc, int barStart, int start, int end, int y, int plotEnd,
+      boolean joinLeft, boolean joinRight )
+  {
+    // locate the first and last task-anchored dashes before clipping to the viewport
+    if ( end <= start || end <= 0 || start >= plotEnd )
+      return;
+
+    long firstDash = (long) start - Math.floorMod( (long) start - barStart, 4L );
+    if ( firstDash + 2 <= start )
+      firstDash += 4;
+    long last = (long) end - 1;
+    long lastDash = last - Math.floorMod( last - barStart, 4L );
+
+    gc.setFill( Gantt.GANTT_TASK_EDGE );
+    if ( firstDash > lastDash || joinLeft && joinRight && firstDash == lastDash )
+    {
+      // a short gap shares at most one dash; reserve only the pixels required by its outlines
+      if ( joinLeft )
+        drawAllocationDash( gc, start, (long) start + 1, y, plotEnd );
+      if ( joinRight && ( !joinLeft || last > start ) )
+        drawAllocationDash( gc, last, end, y, plotEnd );
+      return;
+    }
+
+    // slide the nearest dash against each outline using the same number of filled pixels
+    if ( joinLeft )
+    {
+      long length = Math.min( end, firstDash + 2 ) - Math.max( start, firstDash );
+      drawAllocationDash( gc, start, start + length, y, plotEnd );
+      firstDash += 4;
+    }
+    if ( joinRight )
+    {
+      long length = Math.min( end, lastDash + 2 ) - Math.max( start, lastDash );
+      drawAllocationDash( gc, end - length, end, y, plotEnd );
+      lastDash -= 4;
+    }
+
+    // preserve the anchored phase in the rest of the gap, including after horizontal scrolling
+    long left = Math.max( 0, start );
+    long visibleDash = left - Math.floorMod( left - barStart, 4L );
+    for ( long dash = Math.max( firstDash, visibleDash ); dash <= lastDash && dash < plotEnd; dash += 4 )
+      drawAllocationDash( gc, Math.max( start, dash ), Math.min( end, dash + 2 ), y, plotEnd );
+  }
+
+  /************************************* drawAllocationDash *************************************/
+  private void drawAllocationDash( GraphicsContext gc, long start, long end, int y, int plotEnd )
+  {
+    // draw only whole visible pixels, with flat ends at the clipped bounds
+    long left = Math.max( 0, start );
+    long right = Math.min( plotEnd, end );
+    if ( left < right )
+      gc.fillRect( left, y, right - left, 1 );
+  }
+
   /**************************************** drawMilestone ****************************************/
   private void drawMilestone( GraphicsContext gc, double x, double y, double size )
   {
+    // fill the diamond with symmetric rows of whole pixels around the dependency centreline
+    int span = (int) size;
+    int halfRows = ( span - 1 ) / 2;
+    double centreY = Math.floor( y + size / 2.0 );
+
+    // round odd-width diamonds onto the pixel column at the milestone date
+    double left = Math.round( x );
     gc.setFill( Gantt.GANTT_MILESTONE );
-    gc.beginPath();
-    gc.moveTo( x + size / 2.0, y );
-    gc.lineTo( x + size, y + size / 2.0 );
-    gc.lineTo( x + size / 2.0, y + size );
-    gc.lineTo( x, y + size / 2.0 );
-    gc.closePath();
-    gc.fill();
+    for ( int offset = -halfRows; offset <= halfRows; offset++ )
+    {
+      int inset = Math.abs( offset );
+      gc.fillRect( left + inset, centreY + offset, span - inset * 2, 1 );
+    }
   }
 
   /**************************************** drawDeadlines ****************************************/
   private void drawDeadlines( GraphicsContext gc, double width, double top, double bottom, double plotTop )
   {
+    // draw each visible deadline as a whole-pixel stem and downward arrowhead
     var rows = m_view.getRowsAxis();
     var data = (TasksData) m_view.getData();
     int first = Math.max( 0, m_view.getRowIndex( (int) Math.ceil( top + plotTop ) ) );
@@ -382,48 +534,42 @@ class GanttRenderer
       if ( !( data.getValue( FIELD.Deadline.ordinal(), dataRow ) instanceof DateTime deadline ) )
         continue;
 
-      double size = Math.min( 10, rowHeight - 4 );
-      double halfWidth = Math.min( 3.0, size / 2.0 );
-      double x = m_scale.x( deadline ) + 0.5;
-      if ( x + halfWidth < 0.0 || x - halfWidth >= width )
+      int size = Math.min( 10, rowHeight - 4 );
+      int headHeight = Math.min( 3, ( size + 1 ) / 2 );
+      double x = m_scale.x( deadline );
+      if ( x + headHeight <= 0.0 || x - headHeight + 1 >= width )
         continue;
 
       double y = Math.floor( m_view.getRowStartY( row ) - plotTop + ( rowHeight - size ) / 2.0 ) + 1.0;
-      gc.fillRect( x - 0.5, y, 1.0, size - halfWidth );
-      gc.beginPath();
-      gc.moveTo( x, y + size );
-      gc.lineTo( x - halfWidth, y + size - halfWidth );
-      gc.lineTo( x + halfWidth, y + size - halfWidth );
-      gc.closePath();
-      gc.fill();
+      int stemHeight = size - headHeight;
+      gc.fillRect( x, y, 1, stemHeight );
+      for ( int inset = headHeight - 1; inset >= 0; inset-- )
+        gc.fillRect( x - inset, y + size - 1 - inset, inset * 2 + 1, 1 );
     }
   }
 
   /*************************************** drawSummaryBar ****************************************/
   private void drawSummaryBar( GraphicsContext gc, double x, double y, double width, double height )
   {
+    // draw the summary band and its tapered end caps with whole pixels
     gc.setFill( Gantt.GANTT_SUMMARY );
     double bandHeight = summaryBandHeight( width, height );
+    gc.fillRect( x, y, width, bandHeight );
 
     // keep compact intervals solid when there is no room for distinct end markers
     if ( bandHeight == height )
-    {
-      gc.fillRect( x, y, width, height );
       return;
+
+    int capSize = (int) Math.min( 5.0, Math.min( width / 2.0, height - bandHeight ) );
+
+    // narrow each row by one pixel for a 45-degree edge rooted at the true interval boundary
+    for ( int row = 0; row < capSize; row++ )
+    {
+      int span = capSize - row;
+      double capY = y + bandHeight + row;
+      gc.fillRect( x, capY, span, 1 );
+      gc.fillRect( x + width - span, capY, span, 1 );
     }
-
-    double capWidth = Math.min( 5.0, width / 2.0 );
-
-    // keep tips at the true interval boundaries so viewport clipping cannot create false ends
-    gc.beginPath();
-    gc.moveTo( x, y );
-    gc.lineTo( x + width, y );
-    gc.lineTo( x + width, y + height );
-    gc.lineTo( x + width - capWidth, y + bandHeight );
-    gc.lineTo( x + capWidth, y + bandHeight );
-    gc.lineTo( x, y + height );
-    gc.closePath();
-    gc.fill();
   }
 
   /************************************** summaryBandHeight **************************************/
