@@ -55,14 +55,55 @@ final class ElapsedDateShift
     // validate units even for zero quantities; promote before scaling so signed integer extrema cannot wrap.
     return switch ( Objects.requireNonNull( unit, "unit" ) )
     {
-      case WEEKS -> {
-        long days = roundToWholeDays( (long) quantity100ths * 7 );
-        yield from.plusMilliseconds( Math.multiplyExact( days, Time.MILLIS_PER_DAY ) );
-      }
+      case WEEKS -> from.plusMilliseconds( weekMillis( quantity100ths ) );
       case MONTHS -> shiftMonths( from, quantity100ths );
       case YEARS -> shiftMonths( from, (long) quantity100ths * 12 );
       default -> throw new IllegalArgumentException( "Calendar shifting supports weeks, months and years only" );
     };
+  }
+
+  /**************************************** earliestStart ****************************************/
+  static long earliestStart( long floor, long threshold, TimeSpan duration )
+  {
+    // invert the nonnegative elapsed target on the timeline
+    int quantity = duration.getQuantity();
+    return switch ( duration.getUnit() )
+    {
+      case WEEKS -> Math.max( floor, threshold - weekMillis( quantity ) );
+      case MONTHS -> earliestMonthStart( floor, threshold, quantity );
+      case YEARS -> earliestMonthStart( floor, threshold, (long) quantity * 12 );
+      default -> throw new IllegalArgumentException( "Calendar shifting supports weeks, months and years only" );
+    };
+  }
+
+  /************************************** earliestMonthStart *************************************/
+  private static long earliestMonthStart( long floor, long threshold, long months100ths )
+  {
+    // mapped finish days are nondecreasing even when clamping sends several source days to the same date
+    int dayMillis = Time.MILLIS_PER_DAY;
+    long targetDay = Math.floorDiv( threshold, dayMillis );
+    long low = Math.floorDiv( floor, dayMillis );
+    long high = targetDay; // positive durations cannot finish before their source date
+    while ( low < high )
+    {
+      long middle = low + ( high - low ) / 2;
+      if ( shiftMonthDay( middle, months100ths ) >= targetDay )
+        high = middle;
+      else
+        low = middle + 1;
+    }
+
+    // within the first matching source day, the shift preserves time of day
+    long time = shiftMonthDay( low, months100ths ) == targetDay ? Math.floorMod( threshold, dayMillis ) : 0;
+    return Math.max( floor, low * dayMillis + time );
+  }
+
+  /****************************************** weekMillis *****************************************/
+  private static long weekMillis( int quantity100ths )
+  {
+    // use the same rounded whole-day displacement for forward and inverse week calculations
+    long days = roundToWholeDays( (long) quantity100ths * 7 );
+    return Math.multiplyExact( days, Time.MILLIS_PER_DAY );
   }
 
   /***************************************** shiftMonths *****************************************/
@@ -74,6 +115,14 @@ final class ElapsedDateShift
 
     // anchor equivalent 24:00/00:00 boundaries to the same date, including the one-past-maximum midnight.
     long originalDay = Math.floorDiv( from.toSerialMilliseconds(), Time.MILLIS_PER_DAY );
+    long resultDay = shiftMonthDay( originalDay, months100ths );
+    return from.plusMilliseconds( Math.multiplyExact( resultDay - originalDay, Time.MILLIS_PER_DAY ) );
+  }
+
+  /**************************************** shiftMonthDay *****************************************/
+  private static long shiftMonthDay( long originalDay, long months100ths )
+  {
+    // map the date with whole-month clamping and fractional interpolation before checking stored range
     LocalDate original = LocalDate.ofEpochDay( originalDay );
     long wholeMonths = months100ths / 100;
     long fraction100ths = months100ths % 100;
@@ -88,8 +137,7 @@ final class ElapsedDateShift
       resultDay += roundToWholeDays( Math.abs( fraction100ths ) * ( adjacentDay - baseDay ) );
     }
 
-    // apply the final whole-day displacement on the timeline, retaining milliseconds and checked storage limits.
-    return from.plusMilliseconds( Math.multiplyExact( resultDay - originalDay, Time.MILLIS_PER_DAY ) );
+    return resultDay;
   }
 
   /*************************************** roundToWholeDays **************************************/

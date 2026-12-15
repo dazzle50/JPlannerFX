@@ -278,8 +278,8 @@ class GanttRenderer
   static int routeDependency( TaskBar source, TaskBar target, DependencyType type, double[] xs, double[] ys )
   {
     // route between the specified ends of the source and target bars
-    boolean sourceStart = type == DependencyType.SS || type == DependencyType.SF;
-    boolean targetStart = type == DependencyType.FS || type == DependencyType.SS;
+    boolean sourceStart = type.usesPredecessorStart();
+    boolean targetStart = type.constrainsSuccessorStart();
     double sourceX = source.x() + ( sourceStart ? 0.0 : source.width() );
     double targetX = target.x() + ( targetStart ? 0.0 : target.width() );
     double sourceY = source.attachmentY();

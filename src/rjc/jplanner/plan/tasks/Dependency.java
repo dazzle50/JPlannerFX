@@ -29,7 +29,29 @@ public class Dependency
 {
   public enum DependencyType
   {
-    FS, SS, FF, SF // dependency types: finish-start, start-start, finish-finish, start-finish
+    FS, SS, FF, SF; // dependency types: finish-start, start-start, finish-finish, start-finish
+
+    /************************************* usesPredecessorStart ***********************************/
+    public boolean usesPredecessorStart()
+    {
+      // select the validated start or rounded finish that supplies this link
+      return switch ( this )
+      {
+        case SS, SF -> true;
+        case FS, FF -> false;
+      };
+    }
+
+    /*********************************** constrainsSuccessorStart *********************************/
+    public boolean constrainsSuccessorStart()
+    {
+      // identify whether the link imposes a lower bound on the successor's start
+      return switch ( this )
+      {
+        case FS, SS -> true;
+        case FF, SF -> false;
+      };
+    }
   }
 
   public final Task           task;

@@ -196,7 +196,7 @@ public interface WorkingCalendar
       DoubleConsumer fractionalCompletion )
   {
     // advance a duration target and optionally return its fractional work credit
-    return searchEquivalentDays( from, quantity100ths, Direction.FORWARD, limit, fractionalCompletion );
+    return searchEquivalentDays( from, quantity100ths, Direction.FORWARD, limit, false, fractionalCompletion );
   }
 
   /************************************ shiftEquivalentDays **************************************/
@@ -206,12 +206,19 @@ public interface WorkingCalendar
     // use the forward calculation for lags and promote before taking the magnitude of a lead
     if ( quantity100ths >= 0 )
       return advanceEquivalentDays( from, quantity100ths, limit );
-    return searchEquivalentDays( from, -(long) quantity100ths, Direction.BACKWARD, limit, null );
+    return searchEquivalentDays( from, -(long) quantity100ths, Direction.BACKWARD, limit, false, null );
+  }
+
+  /************************************ latestEquivalentDayStart *********************************/
+  default DateTime latestEquivalentDayStart( DateTime finish, int quantity100ths, DateTime floor )
+  {
+    // find the latest millisecond with sufficient weighted work up to the inclusive finish fence
+    return searchEquivalentDays( finish, quantity100ths, Direction.BACKWARD, floor, true, null );
   }
 
   /************************************ searchEquivalentDays *************************************/
   private DateTime searchEquivalentDays( DateTime from, long quantity100ths, Direction direction, DateTime limit,
-      DoubleConsumer fractionalCompletion )
+      boolean floorBackwardBoundary, DoubleConsumer fractionalCompletion )
   {
     // consume the offset using calendar weights and available working time in either direction
     validateSearch( from, limit, direction );
@@ -244,7 +251,8 @@ public interface WorkingCalendar
           remaining = quantity100ths * scaleMillis;
           long capacity = (long) weight100ths * available;
           if ( remaining <= capacity )
-            return equivalentDayBoundary( date, time, day, remaining, weight100ths, direction, fractionalCompletion );
+            return equivalentDayBoundary( date, time, day, remaining, weight100ths, direction, floorBackwardBoundary,
+                fractionalCompletion );
           remaining -= capacity;
         }
         else
@@ -256,7 +264,8 @@ public interface WorkingCalendar
             long required = remaining * day.getWorkingMillis();
             if ( required > capacity * available )
               return null;
-            return equivalentDayBoundary( date, time, day, required, capacity, direction, fractionalCompletion );
+            return equivalentDayBoundary( date, time, day, required, capacity, direction, floorBackwardBoundary,
+                fractionalCompletion );
           }
           remaining -= capacity;
         }
@@ -272,7 +281,7 @@ public interface WorkingCalendar
 
   /************************************ equivalentDayBoundary ************************************/
   private static DateTime equivalentDayBoundary( Date date, Time time, DayType day, long numerator, long denominator,
-      Direction direction, DoubleConsumer fractionalCompletion )
+      Direction direction, boolean floorBackwardBoundary, DoubleConsumer fractionalCompletion )
   {
     // find the last millisecond touched in the direction of travel
     int millis = (int) Math.ceilDiv( numerator, denominator );
@@ -281,9 +290,9 @@ public interface WorkingCalendar
     if ( fraction == 0 )
       return boundary;
 
-    // round a lead toward later time within the reached work period, even across a break
+    // round a lead up within its work period; an inverse start must leave enough progress before the fence
     if ( direction == Direction.BACKWARD )
-      return boundary.plusMilliseconds( 1 );
+      return floorBackwardBoundary ? boundary : boundary.plusMilliseconds( 1 );
     if ( fractionalCompletion != null )
       fractionalCompletion.accept( (double) fraction / denominator );
     return boundary;

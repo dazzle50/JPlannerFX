@@ -51,11 +51,8 @@ final class DependencyBounds
 
     // use only the required supplied date; start-based links need no calculated predecessor finish.
     // finish-based links use scheduled F, including end rounding, rather than resource-release F0.
-    DateTime from = Objects.requireNonNull( switch ( type )
-    {
-      case FS, FF -> predecessorFinish;
-      case SS, SF -> predecessorStart;
-    }, "predecessor boundary" );
+    DateTime from = Objects.requireNonNull( type.usesPredecessorStart() ? predecessorStart : predecessorFinish,
+        "predecessor boundary" );
     int lag100ths = dependency.lag100ths;
     if ( lag100ths == 0 )
       return from;
