@@ -110,4 +110,16 @@ public final class TaskHierarchy
     // leaves end at themselves; blank rows return -1; invalid indexes throw an index-bounds exception
     return m_subtreeEnds[index];
   }
+
+  /*********************************** checkDependencyEndpoints **********************************/
+  public void checkDependencyEndpoints( int source, int target )
+  {
+    // a summary and one of its descendants cannot be opposite endpoints of a link
+    if ( source == 0 || target == 0 )
+      throw new IllegalArgumentException( "Summary links cannot involve the project root" );
+    if ( ( hasChildren( source ) || hasChildren( target ) ) && source <= m_subtreeEnds[target]
+        && target <= m_subtreeEnds[source] )
+      throw new IllegalArgumentException(
+          "Summary link from task " + source + " to task " + target + " has overlapping endpoints" );
+  }
 }

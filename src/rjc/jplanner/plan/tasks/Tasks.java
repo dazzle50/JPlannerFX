@@ -22,6 +22,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BiConsumer;
@@ -120,7 +121,7 @@ public class Tasks extends ArrayList<Task>
     if ( rows.length != size() || m_weakPlan.get().getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
       throw new IllegalStateException( "Loaded predecessors require matching task rows and no retained schedule" );
 
-    var accepted = new TaskDependencyGraph( this, rows ).recover( rejected );
+    var accepted = new TaskDependencyGraph( this, rows, buildHierarchy() ).recover( rejected );
     for ( int row = 0; row < size(); row++ )
       get( row ).setLoadedPredecessors( accepted[row] );
   }
@@ -224,6 +225,7 @@ public class Tasks extends ArrayList<Task>
     var proposed = new TaskHierarchy( this, indents );
     if ( !changed )
       return;
+    SummaryLinks.validate( this, proposed, row -> get( row ).getPredecessors() );
 
     Plan plan = m_weakPlan.get();
     boolean discard = false;
@@ -290,7 +292,11 @@ public class Tasks extends ArrayList<Task>
     int[] indents = new int[size()];
     for ( int row = 0; row < size(); row++ )
       indents[row] = row == dataRow ? state.indent() : get( row ).getIndent();
-    return new TaskHierarchy( this, indents, dataRow, state.title() == null );
+    TaskHierarchy proposed = new TaskHierarchy( this, indents, dataRow, state.title() == null );
+    Task task = get( dataRow );
+    if ( task.isBlank() != ( state.title() == null ) || task.getIndent() != state.indent() )
+      SummaryLinks.validate( this, proposed, row -> get( row ).getPredecessors() );
+    return proposed;
   }
 
   /****************************************** setTitle *******************************************/
@@ -401,6 +407,7 @@ public class Tasks extends ArrayList<Task>
       throw new IllegalStateException( "Deleted task positions no longer fit the plan" );
     var after = new TaskHierarchy( result );
     var present = new HashSet<>( result );
+    var changed = new IdentityHashMap<Task, Predecessors>();
     for ( var change : state.m_predecessors )
     {
       if ( !present.contains( change.task() )
@@ -409,7 +416,14 @@ public class Tasks extends ArrayList<Task>
       var target = restore ? change.before() : change.after();
       if ( target != null && target.hasCircularReference( change.task() ) )
         throw new IllegalStateException( "Cannot restore circular task dependencies" );
+      changed.put( change.task(), target );
     }
+    // validate against the restored or surviving links before touching the outline or results
+    SummaryLinks.validate( result, after, row ->
+    {
+      var task = result.get( row );
+      return changed.getOrDefault( task, task.getPredecessors() );
+    } );
     return new DeletionResult( result, before, after );
   }
 
@@ -507,11 +521,24 @@ public class Tasks extends ArrayList<Task>
       {
         // validate and parse specific fields if required
         if ( field == Task.FIELD.Predecessors.ordinal() )
-          newValue = Predecessors.parse( newValue.toString(), this );
+        {
+          var predecessors = Predecessors.parse( newValue.toString(), this );
+          if ( predecessors != null )
+          {
+            if ( taskIndex == 0 )
+              return "Summary links cannot involve the project root";
+            for ( int index = 0; index < predecessors.size(); index++ )
+              if ( predecessors.get( index ).task == getFirst() )
+                return "Summary links cannot involve the project root";
+            SummaryLinks.validate( this, buildHierarchy(),
+                row -> row == taskIndex ? predecessors : get( row ).getPredecessors() );
+          }
+          newValue = predecessors;
+        }
         else if ( field == Task.FIELD.Resources.ordinal() )
           newValue = TaskResources.parse( newValue.toString(), m_weakPlan.get().getResources() );
       }
-      catch ( IllegalArgumentException exception )
+      catch ( IllegalArgumentException | IllegalStateException exception )
       {
         // validation failed, return error message
         return exception.getMessage();

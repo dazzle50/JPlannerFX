@@ -62,6 +62,34 @@ final class ElapsedDateShift
     };
   }
 
+  /**************************************** monthsBetween ***************************************/
+  static double monthsBetween( DateTime start, DateTime finish )
+  {
+    // measure whole months and the fraction between adjacent anniversaries of the original start
+    long startMillis = start.toSerialMilliseconds();
+    long finishMillis = finish.toSerialMilliseconds();
+    long dayMillis = Time.MILLIS_PER_DAY;
+    LocalDate startDate = LocalDate.ofEpochDay( Math.floorDiv( startMillis, dayMillis ) );
+    LocalDate finishDate = LocalDate.ofEpochDay( Math.floorDiv( finishMillis, dayMillis ) );
+    long months = 12L * ( finishDate.getYear() - startDate.getYear() ) + finishDate.getMonthValue()
+        - startDate.getMonthValue();
+    long time = Math.floorMod( startMillis, dayMillis );
+
+    // the anniversary in the finish month may be later than the represented finish instant
+    long anniversary = startDate.plusMonths( months ).toEpochDay() * dayMillis + time;
+    if ( anniversary > finishMillis )
+    {
+      months--;
+      anniversary = startDate.plusMonths( months ).toEpochDay() * dayMillis + time;
+    }
+    if ( anniversary == finishMillis )
+      return months;
+
+    // use wide date anchors so the next anniversary may lie beyond the stored date range
+    long next = startDate.plusMonths( months + 1 ).toEpochDay() * dayMillis + time;
+    return months + ( finishMillis - anniversary ) / (double) ( next - anniversary );
+  }
+
   /**************************************** earliestStart ****************************************/
   static long earliestStart( long floor, long threshold, TimeSpan duration )
   {

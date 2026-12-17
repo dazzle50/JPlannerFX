@@ -28,6 +28,7 @@ import rjc.jplanner.plan.tasks.TaskCalculatedValues;
 import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.plan.tasks.TaskType;
 import rjc.jplanner.plan.tasks.TaskWarning;
+import rjc.table.data.types.DateTime;
 
 /*************************************************************************************************/
 /*********************** Staged dates, quantities and warnings for one task **********************/
@@ -63,11 +64,7 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
       throw invalid( row, "Finish precedes start" );
 
     if ( values.getDuration() != null )
-    {
       validateSpan( row );
-      if ( !isMeasuredUnit( values.getDurationUnit() ) )
-        throw invalid( row, "Invalid calculated duration" );
-    }
   }
 
   /************************************ validateAgainstInputs ************************************/
@@ -83,7 +80,7 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
         var target = (TimeSpan) task.getValue( Task.FIELD.Work.ordinal() );
         if ( target == null )
           throw invalid( row, "Missing work target" );
-        if ( !isMeasuredUnit( target.getUnit() ) )
+        if ( !isWorkingUnit( target.getUnit() ) )
           throw invalid( row, "Invalid work target unit" );
       }
     }
@@ -109,7 +106,8 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
       var target = (TimeSpan) task.getValue( Task.FIELD.Duration.ordinal() );
       Unit unit = summary || type == TaskType.FIXED_PERIOD || type.hasFixedWork() ? Unit.DAYS
           : target == null ? null : target.getUnit();
-      if ( unit == null || values.getDurationUnit() != ( isMeasuredUnit( unit ) ? unit : null ) )
+      // older schedule caches omit elapsed duration even when their dates are complete
+      if ( unit == null || ( values.getDuration() == null ? isWorkingUnit( unit ) : values.getDurationUnit() != unit ) )
         throw invalid( row, "Invalid calculated duration" );
     }
   }
@@ -123,10 +121,10 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
       throw invalid( row, "Incomplete dates" );
   }
 
-  /**************************************** isMeasuredUnit ****************************************/
-  private static boolean isMeasuredUnit( Unit unit )
+  /**************************************** isWorkingUnit *****************************************/
+  private static boolean isWorkingUnit( Unit unit )
   {
-    // these units can be measured and stored as calculated quantities
+    // distinguish working-time and equivalent-day units from elapsed calendar units
     return unit == Unit.SECONDS || unit == Unit.MINUTES || unit == Unit.HOURS || unit == Unit.DAYS;
   }
 
@@ -135,5 +133,20 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
   {
     // identify the result row for callers reporting a validation failure
     return new IllegalArgumentException( reason + " for scheduled task " + row );
+  }
+
+  /*************************************** calculateWarnings *************************************/
+  static Set<TaskWarning> calculateWarnings( DateTime start, DateTime normalFinish, DateTime finish, DateTime deadline,
+      Double workMillis )
+  {
+    // report zero work and missed deadlines for the known date bounds
+    boolean zeroWork = workMillis != null && workMillis == 0.0 && start != null && normalFinish != null
+        && normalFinish.toSerialMilliseconds() > start.toSerialMilliseconds();
+    boolean deadlineExceeded = finish != null && deadline != null
+        && finish.toSerialMilliseconds() > deadline.toSerialMilliseconds();
+    if ( zeroWork )
+      return deadlineExceeded ? Set.of( TaskWarning.ZERO_WORK, TaskWarning.DEADLINE_EXCEEDED )
+          : Set.of( TaskWarning.ZERO_WORK );
+    return deadlineExceeded ? Set.of( TaskWarning.DEADLINE_EXCEEDED ) : Set.of();
   }
 }

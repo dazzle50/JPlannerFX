@@ -27,20 +27,20 @@ import java.util.function.BiConsumer;
 
 final class TaskDependencyGraph
 {
-  private final Predecessors[] m_rows;       // staged predecessor fields in saved row order
-  private final int[][]        m_targets;    // task indexes parallel to the staged links
-  private final int[]          m_components; // strongly connected component for each row
-  private boolean              m_cyclic;     // whether any component needs cycle repair
+  private final Predecessors[] m_rows;         // staged predecessor fields in saved row order
+  private final int[][]        m_targets;      // predecessor nodes, with permanent outline edges first
+  private final int[]          m_outlineEdges; // number of permanent outline edges at the start of each adjacency list
+  private final int[]          m_components;   // strongly connected component for each row
+  private boolean              m_cyclic;       // whether any component needs cycle repair
 
   /***************************************** constructor *****************************************/
-  TaskDependencyGraph( Tasks tasks, Predecessors[] rows )
+  TaskDependencyGraph( Tasks tasks, Predecessors[] rows, TaskHierarchy hierarchy )
   {
     // resolve link identities once before walking the graph
     m_rows = rows;
-    m_targets = new int[rows.length][];
-    m_components = new int[rows.length];
-
     var indexes = new IdentityHashMap<Task, Integer>();
+    var targetsByRow = new int[rows.length][];
+    boolean projected = false;
     for ( int row = 0; row < rows.length; row++ )
       if ( !tasks.get( row ).isBlank() )
         indexes.put( tasks.get( row ), row );
@@ -59,9 +59,59 @@ final class TaskDependencyGraph
         Integer target = indexes.get( links.get( link ).task );
         if ( target == null )
           throw new IllegalArgumentException( "Predecessor of row " + row + " is not an active task" );
+        projected |= hierarchy.hasChildren( row ) || hierarchy.hasChildren( target );
         targets[link] = target;
       }
-      m_targets[row] = targets;
+      targetsByRow[row] = targets;
+    }
+
+    // use the original leaf-only graph unless a saved link touches an outline summary
+    if ( !projected )
+    {
+      m_targets = targetsByRow;
+      m_outlineEdges = new int[rows.length];
+      m_components = new int[rows.length];
+      return;
+    }
+
+    int[] sourceNodes = new int[rows.length];
+    int nodeCount = rows.length;
+    for ( int row = 0; row < rows.length; row++ )
+      sourceNodes[row] = row > 0 && hierarchy.hasChildren( row ) ? nodeCount++ : row;
+
+    // follow predecessors backwards: child inputs reach parent inputs, parent outputs reach child outputs
+    m_targets = new int[nodeCount][];
+    m_outlineEdges = new int[nodeCount];
+    m_components = new int[nodeCount];
+    for ( int row = 1; row < rows.length; row++ )
+    {
+      int parent = hierarchy.getParentIndex( row );
+      if ( parent > 0 )
+      {
+        m_outlineEdges[row]++;
+        m_outlineEdges[sourceNodes[parent]]++;
+      }
+    }
+    for ( int node = 0; node < nodeCount; node++ )
+    {
+      int[] links = node < rows.length ? targetsByRow[node] : null;
+      int fixed = m_outlineEdges[node];
+      if ( fixed != 0 || links != null )
+        m_targets[node] = new int[fixed + ( links == null ? 0 : links.length )];
+      if ( links != null )
+        for ( int link = 0; link < links.length; link++ )
+          m_targets[node][fixed + link] = sourceNodes[links[link]];
+    }
+    var next = new int[nodeCount];
+    for ( int row = 1; row < rows.length; row++ )
+    {
+      int parent = hierarchy.getParentIndex( row );
+      if ( parent > 0 )
+      {
+        m_targets[row][next[row]++] = parent;
+        int output = sourceNodes[parent];
+        m_targets[output][next[output]++] = sourceNodes[row];
+      }
     }
   }
 
@@ -74,39 +124,40 @@ final class TaskDependencyGraph
       return m_rows;
 
     var accepted = m_rows.clone();
-    int[] kept = new int[m_rows.length];
-    int[] pending = new int[m_rows.length];
-    boolean[] visited = new boolean[m_rows.length];
+    int[] kept = m_outlineEdges.clone();
+    int[] pending = new int[m_targets.length];
+    boolean[] visited = new boolean[m_targets.length];
     for ( int row = 0; row < m_rows.length; row++ )
     {
       var targets = m_targets[row];
-      if ( targets == null )
+      if ( m_rows[row] == null )
         continue;
 
       // try links in saved order, using only previously accepted links to detect a closed cycle
       Dependency[] retained = null;
-      for ( int link = 0; link < targets.length; link++ )
+      int first = m_outlineEdges[row];
+      for ( int link = first; link < targets.length; link++ )
       {
         int target = targets[link];
         if ( m_components[row] == m_components[target] && reaches( target, row, kept, pending, visited ) )
         {
           if ( retained == null )
           {
-            retained = new Dependency[targets.length - 1];
-            for ( int earlier = 0; earlier < kept[row]; earlier++ )
+            retained = new Dependency[targets.length - first - 1];
+            for ( int earlier = 0; earlier < kept[row] - first; earlier++ )
               retained[earlier] = m_rows[row].get( earlier );
           }
-          rejected.accept( row, m_rows[row].get( link ) );
+          rejected.accept( row, m_rows[row].get( link - first ) );
         }
         else
         {
           if ( retained != null )
-            retained[kept[row]] = m_rows[row].get( link );
+            retained[kept[row] - first] = m_rows[row].get( link - first );
           targets[kept[row]++] = target;
         }
       }
       if ( retained != null )
-        accepted[row] = m_rows[row].retain( retained, kept[row] );
+        accepted[row] = m_rows[row].retain( retained, kept[row] - first );
     }
     return accepted;
   }
@@ -115,16 +166,16 @@ final class TaskDependencyGraph
   private void findComponents()
   {
     // Tarjan's traversal uses row stacks so long valid chains do not exhaust the Java stack
-    int[] discovery = new int[m_rows.length];
-    int[] low = new int[m_rows.length];
-    int[] nextLink = new int[m_rows.length];
-    int[] path = new int[m_rows.length];
-    int[] unassigned = new int[m_rows.length];
+    int[] discovery = new int[m_targets.length];
+    int[] low = new int[m_targets.length];
+    int[] nextLink = new int[m_targets.length];
+    int[] path = new int[m_targets.length];
+    int[] unassigned = new int[m_targets.length];
     int discovered = 0;
     int pathSize = 0;
     int unassignedSize = 0;
 
-    for ( int start = 0; start < m_rows.length; start++ )
+    for ( int start = 0; start < m_targets.length; start++ )
     {
       if ( discovery[start] != 0 || m_targets[start] == null )
         continue;

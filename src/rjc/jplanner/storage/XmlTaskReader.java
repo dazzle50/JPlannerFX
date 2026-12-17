@@ -374,12 +374,15 @@ final class XmlTaskReader
       String recordId = Integer.toString( id );
       var preds = saved.field( XmlLabels.XML_PREDS );
       int before = report.diagnostics().size();
+      int target = id;
       staged[id] = Predecessors.parse( preds.value(), tasks, row ->
       {
+        // validate against the recovered outline before admitting links to the cycle check
         if ( outline.excludedRows().get( row ) )
           throw new IllegalArgumentException(
               "Saved task " + row + ( m_conflicts.containsKey( row ) ? " has conflicting definitions"
                   : " has an unresolved outline position" ) );
+        hierarchy.checkDependencyEndpoints( row, target );
       }, ( token, reason ) -> rejectReference( report, recordId, XmlLabels.XML_PREDS, preds, token, reason ) );
       changed |= before != report.diagnostics().size();
       hasLinks |= staged[id] != null;
