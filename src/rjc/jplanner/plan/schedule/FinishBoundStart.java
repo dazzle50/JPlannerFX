@@ -100,9 +100,9 @@ final class FinishBoundStart
   }
 
   /**************************************** normalThreshold **************************************/
-  private static long normalThreshold( long low, long high, TimeSpan rounding )
+  static long normalThreshold( long low, long high, TimeSpan rounding )
   {
-    // lower-bound search on the monotone rounding grid without visiting the calendar
+    // find the first normal finish in [low, high] that rounds to the required finish at high or later
     if ( rounding == null )
       return high;
     long required = high;
