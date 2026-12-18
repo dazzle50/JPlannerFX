@@ -81,6 +81,44 @@ final class EndRounding
     return normalFinish.plusMilliseconds( advanceMillis );
   }
 
+  /************************************** latestNormalFinish *************************************/
+  static DateTime latestNormalFinish( DateTime latestRoundedFinish, DateTime floor, TimeSpan rounding )
+  {
+    // find the last normal finish whose rounded value fits the upper bound
+    long low = floor.toSerialMilliseconds();
+    long high = latestRoundedFinish.toSerialMilliseconds();
+    if ( low > high )
+      return null;
+    if ( rounding == null || fits( latestRoundedFinish, latestRoundedFinish, rounding ) )
+      return latestRoundedFinish;
+    if ( !fits( floor, latestRoundedFinish, rounding ) )
+      return null;
+
+    while ( low < high )
+    {
+      long middle = low + ( high - low + 1 ) / 2;
+      if ( fits( DateTime.ofSerialMilliseconds( middle ), latestRoundedFinish, rounding ) )
+        low = middle;
+      else
+        high = middle - 1;
+    }
+    return DateTime.ofSerialMilliseconds( low );
+  }
+
+  /********************************************* fits ********************************************/
+  private static boolean fits( DateTime normalFinish, DateTime limit, TimeSpan rounding )
+  {
+    // rounding beyond the stored range cannot satisfy the supplied finish bound
+    try
+    {
+      return roundUp( normalFinish, rounding ).toSerialMilliseconds() <= limit.toSerialMilliseconds();
+    }
+    catch ( ArithmeticException overflow )
+    {
+      return false;
+    }
+  }
+
   /*************************************** toIntervalMillis **************************************/
   private static long toIntervalMillis( long quantity, Unit unit )
   {

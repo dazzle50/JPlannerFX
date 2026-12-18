@@ -18,10 +18,14 @@
 
 package rjc.jplanner.plan.schedule;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -64,7 +68,8 @@ final class TaskDateCalculation
 {
   private static final int                         MAX_DATE_TASKS        = 1_000;                   // task limit
   private static final long                        MAX_CALENDAR_WORK     = 1_000_000;               // visit limit
-  private static final int                         MAX_LEAD_TRIALS       = 24;                      // distinct speculative eligibility profiles
+  private static final int                         MAX_LEAD_TRIALS       = 24;                      // distinct eligibility profiles per component
+  private static final int                         MAX_CONTENTION_TRIALS = 4;                       // optional repair trials per component
 
   private static final Comparator<TaskState>       STATE_ORDER           = Comparator
       .comparingInt( ( TaskState state ) -> state.m_priority ).reversed()
@@ -73,7 +78,8 @@ final class TaskDateCalculation
       .comparing( assignment -> assignment.m_task, STATE_ORDER );                                   // same precedence on every resource
 
   private final DateTime                           m_planStart;                                     // plan default start captured for this invocation
-  private final WorkingCalendar                    m_calendar;                                      // validated project calendar
+  private final WorkingCalendar                    m_calendar;                                      // budgeted project calendar
+  private final Calendar                           m_projectCalendar;                               // validated calendar for independent diagnostics
   private final SummaryCalculation                 m_summaries;                                     // staged project and outline summaries
   private final SummaryLinks                       m_summaryLinks;                                  // projected outline dependency graph
   private final SummaryProfile                     m_summaryProfile;                                // bounds for this private pass
@@ -90,10 +96,13 @@ final class TaskDateCalculation
   private final List<TaskState>                    m_leadSuccessors      = new ArrayList<>();       // successors whose lead needs a trial
   private final List<TaskState>                    m_deferredFinishTasks = new ArrayList<>();       // successors whose finish links need a trial
   private final Map<Integer, DateTime>             m_trialStarts;                                   // trial eligibility dates, or null for the safe fallback
-  private final boolean                            m_bookDeferredFinishes;                          // allow unverified finish-linked tasks in a private replay
+  private final Postponement                       m_postponement;                                  // optional later eligibility for one task
+  private final Set<Integer>                       m_trialBookings;                                 // deferred task rows booked in this private replay
   private boolean                                  m_hasEarlyBoundaries;                            // mixed plan needs dates before timeline events
   private final ScheduleWorkBudget                 m_workBudget;                                    // shared limits for the fallback and its replays
-  private int                                      m_leadTrialCount;                                // eligibility profiles replayed
+  private int                                      m_leadTrialCount;                                // allocation replays attempted for ordinary links
+  private int                                      m_contentionTrialCount;                          // allocation replays attempted for contention repair
+  private List<LeadComponent>                      m_leadComponents      = List.of();               // components and trials from the ordinary search
   private int                                      m_summaryTrialCount;                             // candidate summary profiles replayed
   private long                                     m_leadTrialTaskVisits;                           // task rows in those replays
   private AdmittedCalculation<?>                   m_admission;                                     // current validated calculation, if any
@@ -116,7 +125,7 @@ final class TaskDateCalculation
   }
 
   // work spent searching for resource-dependent leads, including the initial fallback
-  record LeadSearchWork( int trials, long replayedTasks, long calendarVisits, int intervalWork )
+  record LeadSearchWork( int trials, long replayedTasks, long calendarVisits, int intervalWork, int contentionTrials )
   {
   }
 
@@ -132,32 +141,56 @@ final class TaskDateCalculation
   }
 
   // dates and physical rows selected together from a verified replay
-  private record VerifiedReplay( Map<Task, TaskState> states, AllocationStore allocations, boolean includesBookings )
+  private record VerifiedReplay( Map<Task, TaskState> states, AllocationStore allocations, ReplayCandidate candidate )
+  {
+  }
+
+  // later eligibility for one ordinary ASAP task in a contention replay
+  private record Postponement( TaskState blocker, DateTime floor )
+  {
+  }
+
+  // one allocation trial for the selected dates and deferred bookings
+  private record ReplayCandidate( Map<Integer, DateTime> profile, Set<Integer> bookings, Postponement postponement )
+  {
+    /**************************************** constructor ******************************************/
+    private ReplayCandidate( Map<Integer, DateTime> profile, Set<Integer> bookings )
+    {
+      // ordinary link replays never postpone work to repair contention
+      this( profile, bookings, null );
+    }
+  }
+
+  // diagnostic evidence, including conflicts between dates that allocation cannot change
+  private record FinishIssue( String message, boolean fixedConflict )
   {
   }
 
   // dependency and capacity connections that must stay together during speculative replays
   private static final class LeadComponent
   {
-    private final List<TaskState>              m_tasks            = new ArrayList<>();       // captured tasks in dependency order
-    private final List<NamedResource>          m_resources        = new ArrayList<>();       // physical resources in plan order
-    private final List<TaskState>              m_leads            = new ArrayList<>();       // successors to verify after each trial
-    private final List<TaskState>              m_deferredFinishes = new ArrayList<>();       // finish constraints to verify after each trial
-    private final List<Map<Integer, DateTime>> m_profiles         = new ArrayList<>();       // candidate dates in discovery order
-    private final List<Map<Integer, DateTime>> m_lateProfiles     = new ArrayList<>();       // candidates that avoid earlier overlap
-    private final Set<Map<Integer, DateTime>>  m_triedProfiles    = new LinkedHashSet<>();   // profiles already replayed from either list
-    private final Map<Task, LeadIssue>         m_issues           = new IdentityHashMap<>(); // diagnostic evidence for fallback leads
-    private final Map<Task, String>            m_finishIssues     = new IdentityHashMap<>(); // reasons speculative bookings were withheld
-    private int                                m_nextProfile;                                // next candidate in discovery order
-    private int                                m_nextLateProfile;                            // next candidate without deliberate overlap
-    private int                                m_verifiedStarts;                             // largest verified number of starts
-    private VerifiedReplay                     m_selected;                                   // best verified dates and allocations
+    private final List<TaskState>                m_tasks            = new ArrayList<>();       // captured tasks in dependency order
+    private final List<NamedResource>            m_resources        = new ArrayList<>();       // physical resources in plan order
+    private final List<TaskState>                m_leads            = new ArrayList<>();       // successors to verify after each trial
+    private final List<TaskState>                m_deferredFinishes = new ArrayList<>();       // finish constraints to verify after each trial
+    private final List<Map<Integer, DateTime>>   m_profiles         = new ArrayList<>();       // candidate dates in discovery order
+    private final List<Map<Integer, DateTime>>   m_lateProfiles     = new ArrayList<>();       // candidates that avoid earlier overlap
+    private final Set<Map<Integer, DateTime>>    m_triedProfiles    = new LinkedHashSet<>();   // profiles already replayed from either list
+    private final Map<Task, LeadIssue>           m_issues           = new IdentityHashMap<>(); // diagnostic evidence for fallback leads
+    private final Map<Task, FinishIssue>         m_finishIssues     = new IdentityHashMap<>(); // reasons speculative bookings were withheld
+    private final Set<ReplayCandidate>           m_triedReplays     = new HashSet<>();         // date and booking combinations already run
+    private final LinkedHashSet<ReplayCandidate> m_bookingRetries   = new LinkedHashSet<>();   // retries with failed bookings withheld
+    private final Set<Integer>                   m_bookings         = new LinkedHashSet<>();   // all deferred task rows in the component
+    private int                                  m_nextProfile;                                // next candidate in discovery order
+    private int                                  m_nextLateProfile;                            // next candidate without deliberate overlap
+    private int                                  m_verifiedStarts;                             // largest verified number of starts
+    private VerifiedReplay                       m_selected;                                   // best verified dates and allocations
 
-    /************************************* hasVerifiedBookings ************************************/
-    private boolean hasVerifiedBookings()
+    /************************************ verifiedBookingCount ************************************/
+    private int verifiedBookingCount()
     {
-      // check whether the selected replay included the component's validated finish bookings
-      return m_selected != null && m_selected.includesBookings();
+      // count the deferred bookings verified together by the selected replay
+      return m_selected == null ? 0 : m_selected.candidate().bookings().size();
     }
 
     /**************************************** nextProfile *****************************************/
@@ -238,9 +271,70 @@ final class TaskDateCalculation
     }
   }
 
-  // prepared quantity in resource-milliseconds or hundredths of a resource-day
-  private record FixedWorkTarget( long quantity, boolean resourceDays )
+  // prepared time or exact resource-day target, including a positive input with an empty calendar basis
+  private record FixedWorkTarget( long millis, ExactFraction dayHundredths, boolean emptyBasis )
   {
+  }
+
+  // project calendar conversion factors shared by all fixed-work targets in a run
+  private static final class CalendarWorkUnits
+  {
+    private final Calendar m_calendar;         // captured project calendar
+    private final DateTime m_start;            // captured project start for the reference year
+    private long           m_cycleWeight = -1; // cycle weight in hundredths, or unset
+    private long           m_yearWeight  = -1; // reference-year weight in hundredths, or unset
+    private int            m_visits;           // preflight work spent building the factors
+
+    /***************************************** constructor *****************************************/
+    private CalendarWorkUnits( Calendar calendar, DateTime start )
+    {
+      // capture the project inputs used to size calendar-based work
+      m_calendar = calendar;
+      m_start = start;
+    }
+
+    /***************************************** dayHundredths ***************************************/
+    private ExactFraction dayHundredths( TimeSpan work )
+    {
+      // keep fractional calendar targets exact in the resource-day clock's units
+      long quantity = work.getQuantity();
+      if ( quantity == 0 )
+        return ExactFraction.ZERO;
+
+      if ( work.getUnit() == Unit.WEEKS )
+      {
+        var cycle = m_calendar.getNormals();
+        if ( m_cycleWeight < 0 )
+        {
+          // average the whole repeating cycle without dated exceptions
+          m_cycleWeight = 0;
+          for ( DayType day : cycle )
+            if ( day.hasWorkingTime() )
+              m_cycleWeight += day.getEquivalentDayHundredths();
+          m_visits += cycle.size();
+        }
+        return ExactFraction.of( quantity * 7 * m_cycleWeight, 100L * cycle.size() );
+      }
+
+      if ( m_yearWeight < 0 )
+      {
+        // count full dates from the represented project start to its clamped anniversary
+        long first = Math.floorDiv( m_start.toSerialMilliseconds(), Time.MILLIS_PER_DAY );
+        long end = LocalDate.ofEpochDay( first ).plusYears( 1 ).toEpochDay();
+        var cycle = m_calendar.getNormals();
+        m_yearWeight = 0;
+        for ( long date = first; date < end; date++ )
+        {
+          // beyond the stored date range only the repeating cycle can contribute
+          DayType day = date <= Date.MAX_VALUE.getEpochDay() ? m_calendar.getDayType( Date.ofEpochDay( date ) )
+              : cycle.get( Math.floorMod( date - m_calendar.getAnchor().getEpochDay(), cycle.size() ) );
+          if ( day.hasWorkingTime() )
+            m_yearWeight += day.getEquivalentDayHundredths();
+        }
+        m_visits += (int) ( end - first );
+      }
+      return ExactFraction.of( quantity * m_yearWeight, work.getUnit() == Unit.MONTHS ? 1200 : 100 );
+    }
   }
 
   // capacity and current interval for one task-resource pair
@@ -559,7 +653,8 @@ final class TaskDateCalculation
           if ( state.m_earlyStart )
           {
             // a fallback can signal the fixed start without booking or signalling an unverified finish
-            boolean withholdFinish = state.m_deferredFinishLinks != null && !m_bookDeferredFinishes;
+            boolean withholdFinish = state.m_deferredFinishLinks != null
+                && !m_trialBookings.contains( state.m_taskNumber );
             calculateTaskTiming( state, m_limit, !state.m_earlyFinish || withholdFinish );
             if ( withholdFinish && state.m_startValidated )
             {
@@ -685,9 +780,12 @@ final class TaskDateCalculation
       }
       if ( state.hasPositiveWorkTarget() )
       {
-        if ( state.m_timelineAssignments == null )
+        if ( state.m_fixedWork.emptyBasis() || state.m_timelineAssignments == null )
         {
-          state.m_failure = new TaskFailure( "Task " + state.m_taskNumber + ": fixed work has no productive resource" );
+          // report a positive target with an empty calendar basis without completing it as a milestone
+          String reason = state.m_fixedWork.emptyBasis() ? "project calendar supplies no work for the entered Work unit"
+              : "fixed work has no productive resource";
+          state.m_failure = new TaskFailure( "Task " + state.m_taskNumber + ": " + reason );
           if ( state.m_enteredStart != null )
             confirmStart( state, state.m_enteredStart, provisional );
           else
@@ -695,10 +793,12 @@ final class TaskDateCalculation
           return;
         }
 
-        if ( m_needsCoordinatedAllocation || state.usesResourceDays() )
-          state.m_exactWorkTarget = new IntervalProgress.ExactWorkTarget( state.m_fixedWork.quantity() );
+        if ( state.usesResourceDays() )
+          state.m_exactWorkTarget = new IntervalProgress.ExactWorkTarget( state.m_fixedWork.dayHundredths() );
+        else if ( m_needsCoordinatedAllocation )
+          state.m_exactWorkTarget = new IntervalProgress.ExactWorkTarget( state.m_fixedWork.millis() );
         else
-          state.m_workTarget = new IntervalProgress.WorkTarget( state.m_fixedWork.quantity() );
+          state.m_workTarget = new IntervalProgress.WorkTarget( state.m_fixedWork.millis() );
         if ( state.m_enteredStart != null )
           confirmStart( state, state.m_enteredStart, provisional );
         startWork( state );
@@ -1304,14 +1404,15 @@ final class TaskDateCalculation
     private boolean hasPositiveWorkTarget()
     {
       // only positive fixed work depends on resource allocation for completion
-      return m_fixedWork != null && m_fixedWork.quantity() > 0;
+      return m_fixedWork != null && ( m_fixedWork.emptyBasis() || m_fixedWork.millis() > 0
+          || usesResourceDays() && !m_fixedWork.dayHundredths().isZero() );
     }
 
     /*************************************** usesResourceDays *************************************/
     private boolean usesResourceDays()
     {
       // determine whether the resource's equivalent-day weight governs progress
-      return m_fixedWork != null && m_fixedWork.resourceDays();
+      return m_fixedWork != null && m_fixedWork.dayHundredths() != null;
     }
 
     /**************************************** hasWorkClock *****************************************/
@@ -1335,7 +1436,7 @@ final class TaskDateCalculation
   // distinguish a horizon from other task failures without consulting the explanation
   private enum FailureKind
   {
-    TASK, HORIZON
+    TASK, HORIZON, FIXED_START_CONFLICT
   }
 
   // expected bounded calculation failures remain distinct from unexpected implementation errors
@@ -1433,7 +1534,8 @@ final class TaskDateCalculation
     m_workBudget = new ScheduleWorkBudget( MAX_CALENDAR_WORK );
     m_summaryProfile = null;
     m_trialStarts = null;
-    m_bookDeferredFinishes = false;
+    m_postponement = null;
+    m_trialBookings = Set.of();
     Objects.requireNonNull( plan, "plan" );
 
     // validate plan structure before allocating task states
@@ -1456,6 +1558,7 @@ final class TaskDateCalculation
       if ( day != null )
         ownedDays.put( day, Boolean.TRUE );
     Calendar calendar = plan.getDefaultCalendar();
+    m_projectCalendar = calendar;
     int maxPeriods = validateCalendar( plan, calendar, ownedDays, "Project default calendar" );
     m_summaries = new SummaryCalculation( tasks, hierarchy, includeSummaries );
     var summaryLinks = m_summaries.size() > 1 ? new SummaryLinks( tasks, hierarchy, MAX_CALENDAR_WORK ) : null;
@@ -1480,6 +1583,7 @@ final class TaskDateCalculation
             || dependency.lagUnit == Unit.HOURS || dependency.lagUnit == Unit.DAYS ) )
           searches++;
       }
+    var calendarWorkUnits = new CalendarWorkUnits( calendar, m_planStart );
     long assignmentCount = 0;
     boolean needsCoordinatedAllocation = false;
     for ( TaskState state : m_orderedTasks )
@@ -1488,7 +1592,7 @@ final class TaskDateCalculation
       {
         if ( !includeSummaries && state.m_task.getIndent() != 0 )
           throw new IllegalArgumentException( "Outline tasks are not supported in date calculation" );
-        searches += prepareTask( state, measureAssignedWork );
+        searches += prepareTask( state, measureAssignedWork, calendarWorkUnits );
         searches += prepareDependencies( state );
         if ( state.m_task.getValue( Task.FIELD.Resources.ordinal() ) instanceof TaskResources assignments )
         {
@@ -1610,25 +1714,25 @@ final class TaskDateCalculation
     // admit graph and calendar configuration work before any date searches
     m_maxPeriods = maxPeriods;
     m_calendarSearches = searches;
-    m_baseWork = (long) tasks.size() + edges + plan.getDayTypes().size() + calendarWork + assignmentCount;
+    m_baseWork = (long) tasks.size() + edges + plan.getDayTypes().size() + calendarWork + assignmentCount
+        + calendarWorkUnits.m_visits;
     if ( m_baseWork > MAX_CALENDAR_WORK )
       throw new IllegalArgumentException(
           "Scheduling preflight workload exceeds " + MAX_CALENDAR_WORK + " estimated visits" );
   }
 
   /***************************************** constructor *****************************************/
-  private TaskDateCalculation( TaskDateCalculation source, LeadComponent component, Map<Integer, DateTime> profile,
-      boolean bookDeferredFinishes )
+  private TaskDateCalculation( TaskDateCalculation source, LeadComponent component, ReplayCandidate candidate,
+      ScheduleWorkBudget budget )
   {
-    // replay only the connected leaves involved in ordinary allocation-dependent links
-    this( source, component.m_tasks, component.m_resources, profile, bookDeferredFinishes, null,
-        source.m_summaryProfile );
+    // replay a connected set with the selected ordinary profile and any additional postponement
+    this( source, component.m_tasks, component.m_resources, candidate, null, source.m_summaryProfile, budget );
   }
 
   /***************************************** constructor *****************************************/
   private TaskDateCalculation( TaskDateCalculation source, List<TaskState> tasks, List<NamedResource> resources,
-      Map<Integer, DateTime> profile, boolean bookDeferredFinishes, SummaryCalculation summaries,
-      SummaryProfile summaryProfile )
+      ReplayCandidate candidate, SummaryCalculation summaries, SummaryProfile summaryProfile,
+      ScheduleWorkBudget budget )
   {
     // replay captured inputs with fresh leaf state and the original run's remaining budget
     m_planStart = source.m_planStart;
@@ -1641,12 +1745,15 @@ final class TaskDateCalculation
     m_baseWork = source.m_baseWork;
     m_hasFixedWork = source.m_hasFixedWork;
     m_needsCoordinatedAllocation = source.m_needsCoordinatedAllocation;
-    m_countCalendarWork = summaries != null || source.m_countCalendarWork;
+    boolean repair = budget != source.m_workBudget;
+    m_countCalendarWork = summaries != null || source.m_countCalendarWork || repair;
     m_hasEarlyBoundaries = source.m_hasEarlyBoundaries;
-    m_workBudget = source.m_workBudget;
-    m_trialStarts = profile;
-    m_bookDeferredFinishes = bookDeferredFinishes;
-    m_calendar = source.m_calendar;
+    m_workBudget = budget;
+    m_trialStarts = candidate.profile();
+    m_postponement = candidate.postponement();
+    m_trialBookings = candidate.bookings();
+    m_projectCalendar = source.m_projectCalendar;
+    m_calendar = repair ? date -> visitCalendarDate( m_projectCalendar, date ) : source.m_calendar;
 
     m_statesByTask = new IdentityHashMap<>( tasks.size() );
     m_orderedTasks = new ArrayList<>( tasks.size() );
@@ -1691,7 +1798,7 @@ final class TaskDateCalculation
   {
     // report deterministic work counters for lead-search regressions and benchmarks
     return new LeadSearchWork( m_leadTrialCount, m_leadTrialTaskVisits, m_workBudget.getCalendarVisits(),
-        m_workBudget.getIntervalWork() );
+        m_workBudget.getIntervalWork(), m_contentionTrialCount );
   }
 
   /************************************** getSummaryTrialCount ***********************************/
@@ -1833,7 +1940,7 @@ final class TaskDateCalculation
   }
 
   /***************************************** prepareTask *****************************************/
-  private static int prepareTask( TaskState state, boolean measureAssignedWork )
+  private static int prepareTask( TaskState state, boolean measureAssignedWork, CalendarWorkUnits calendarWorkUnits )
   {
     // validate supported task inputs, capture calculation values and count bounded calendar searches
     Task task = state.m_task;
@@ -1857,10 +1964,12 @@ final class TaskDateCalculation
         throw new IllegalArgumentException( "Work is required" );
       state.m_fixedWork = switch ( work.getUnit() )
       {
-        case SECONDS, MINUTES, HOURS -> new FixedWorkTarget( IntervalProgress.toTargetMillis( work ), false );
-        case DAYS -> new FixedWorkTarget( work.getQuantity(), true );
-        default -> throw new IllegalArgumentException(
-            "Work target must use seconds, minutes, hours or equivalent resource-days" );
+        case SECONDS, MINUTES, HOURS -> new FixedWorkTarget( IntervalProgress.toTargetMillis( work ), null, false );
+        case DAYS -> new FixedWorkTarget( 0, ExactFraction.of( work.getQuantity(), 1 ), false );
+        case WEEKS, MONTHS, YEARS -> {
+          ExactFraction days = calendarWorkUnits.dayHundredths( work );
+          yield new FixedWorkTarget( 0, days, work.getQuantity() > 0 && days.isZero() );
+        }
       };
     }
     else if ( type != TaskType.FIXED_PERIOD )
@@ -1953,13 +2062,13 @@ final class TaskDateCalculation
 
       if ( !constrainsStart )
       {
-        // fixed windows and ASAP time-based work can enter private replays before their finish bounds validate
-        boolean trialFixedPeriod = !independent && dependency.type == DependencyType.SF && state.m_enteredFinish != null
-            && predecessor.m_enteredStart != null;
+        // fixed periods and fixed-start durations can try a window before their SF source validates
+        boolean trialFixedWindow = !independent && dependency.type == DependencyType.SF && state.m_enteredStart != null
+            && state.m_fixedWork == null && predecessor.m_enteredStart != null;
         boolean trialFixedWork = m_hasFixedWork && dependency.type == DependencyType.FF && state.m_enteredStart == null
             && state.hasPositiveWorkTarget() && !state.usesResourceDays() && predecessor.hasPositiveWorkTarget()
             && !predecessor.usesResourceDays();
-        if ( ( trialFixedPeriod && dependency.lag100ths == 0 )
+        if ( ( trialFixedWindow && dependency.lag100ths == 0 )
             || ( trialFixedWork && ( dependency.lag100ths == 0 || workingTimeLag ) ) )
         {
           if ( state.m_deferredFinishLinks == null )
@@ -2010,8 +2119,8 @@ final class TaskDateCalculation
       }
     }
 
-    boolean deferredFixedPeriod = state.m_deferredFinishLinks != null && state.m_enteredFinish != null;
-    if ( m_hasFixedWork && ( state.m_finishDependencies != null || deferredFixedPeriod ) )
+    boolean deferredFixedWindow = state.m_deferredFinishLinks != null && state.m_enteredStart != null;
+    if ( m_hasFixedWork && ( state.m_finishDependencies != null || deferredFixedWindow ) )
     {
       // even a speculative booking needs its own start validated before the timeline begins
       if ( !state.m_startIndependent )
@@ -2146,7 +2255,8 @@ final class TaskDateCalculation
       return fallback;
     }
 
-    var components = findLeadComponents();
+    var components = findLeadComponents( Set.of() );
+    m_leadComponents = components;
     try
     {
       for ( LeadComponent component : components )
@@ -2178,7 +2288,7 @@ final class TaskDateCalculation
       return mergeLeadResults( components, fallback );
     }
 
-    // give each connected set one trial per round so a cycling set cannot monopolise the search
+    // advance each connected set in turn so repeated trials cannot monopolise the search
     boolean tried;
     do
     {
@@ -2187,20 +2297,34 @@ final class TaskDateCalculation
       {
         if ( m_workBudget.getStopReason() != null )
           break;
-        boolean needsBooking = !component.m_deferredFinishes.isEmpty() && !component.hasVerifiedBookings();
-        if ( component.m_verifiedStarts == component.m_leads.size() && !needsBooking )
+        boolean needsBooking = component.verifiedBookingCount() < component.m_bookings.size();
+        if ( component.m_triedReplays.size() >= 2 * MAX_LEAD_TRIALS
+            || component.m_verifiedStarts == component.m_leads.size() && !needsBooking )
           continue;
 
         Map<Integer, DateTime> profile = component.nextProfile();
-        if ( profile == null )
-          continue;
+        if ( profile != null && !component.m_bookings.isEmpty() )
+        {
+          replayLeadComponent( component, limit, new ReplayCandidate( profile, component.m_bookings ) );
+          tried = true;
+        }
 
-        if ( !component.m_deferredFinishes.isEmpty() )
-          replayLeadComponent( component, limit, profile, true );
-        // a rejected booking must not prevent ordinary lead replays from finding viable starts
-        if ( m_workBudget.getStopReason() == null && component.m_verifiedStarts < component.m_leads.size() )
-          replayLeadComponent( component, limit, profile, false );
-        tried = true;
+        if ( m_workBudget.getStopReason() != null )
+          break;
+
+        // retry a failed booking set and keep the option of verifying ordinary leads alone
+        if ( !component.m_bookingRetries.isEmpty() )
+        {
+          var candidate = component.m_bookingRetries.removeFirst();
+          replayLeadComponent( component, limit, candidate );
+          tried = true;
+        }
+        if ( profile != null && m_workBudget.getStopReason() == null
+            && component.m_verifiedStarts < component.m_leads.size() )
+        {
+          replayLeadComponent( component, limit, new ReplayCandidate( profile, Set.of() ) );
+          tried = true;
+        }
       }
     }
     while ( tried && m_workBudget.getStopReason() == null );
@@ -2212,7 +2336,7 @@ final class TaskDateCalculation
   }
 
   /************************************* findLeadComponents **************************************/
-  private List<LeadComponent> findLeadComponents()
+  private List<LeadComponent> findLeadComponents( Set<TaskState> conflicts )
   {
     // join every dependency and every possible conflict over a physical resource, irrespective of tag or timing
     var parents = new IdentityHashMap<TaskState, TaskState>( m_orderedTasks.size() );
@@ -2224,18 +2348,30 @@ final class TaskDateCalculation
           joinLeadTasks( parents, state, m_statesByTask.get( link.task ) );
     for ( NamedResource resource : m_namedResources )
     {
-      TaskState first = resource.assignments().getFirst().m_task;
+      TaskState first = m_statesByTask.get( resource.assignments().getFirst().m_task.m_task );
       for ( NamedAssignment assignment : resource.assignments() )
-        joinLeadTasks( parents, first, assignment.m_task );
+        joinLeadTasks( parents, first, m_statesByTask.get( assignment.m_task.m_task ) );
     }
 
     // group speculative starts and bookings without changing the timeline's task or resource order
     var byRoot = new IdentityHashMap<TaskState, LeadComponent>();
-    for ( TaskState lead : m_leadSuccessors )
-      byRoot.computeIfAbsent( findLeadRoot( parents, lead ), root -> new LeadComponent() ).m_leads.add( lead );
-    for ( TaskState fixed : m_deferredFinishTasks )
-      byRoot.computeIfAbsent( findLeadRoot( parents, fixed ), root -> new LeadComponent() ).m_deferredFinishes
-          .add( fixed );
+    if ( conflicts.isEmpty() )
+    {
+      for ( TaskState lead : m_leadSuccessors )
+        byRoot.computeIfAbsent( findLeadRoot( parents, lead ), root -> new LeadComponent() ).m_leads.add( lead );
+      for ( TaskState fixed : m_deferredFinishTasks )
+      {
+        var component = byRoot.computeIfAbsent( findLeadRoot( parents, fixed ), root -> new LeadComponent() );
+        component.m_deferredFinishes.add( fixed );
+        component.m_bookings.add( fixed.m_taskNumber );
+      }
+    }
+    else
+    {
+      // repair uses the selected ordinary profile and only needs components containing missed appointments
+      for ( TaskState conflict : conflicts )
+        byRoot.computeIfAbsent( findLeadRoot( parents, conflict ), root -> new LeadComponent() );
+    }
     for ( TaskState task : m_orderedTasks )
     {
       LeadComponent component = byRoot.get( findLeadRoot( parents, task ) );
@@ -2244,7 +2380,8 @@ final class TaskDateCalculation
     }
     for ( NamedResource resource : m_namedResources )
     {
-      LeadComponent component = byRoot.get( findLeadRoot( parents, resource.assignments().getFirst().m_task ) );
+      TaskState first = m_statesByTask.get( resource.assignments().getFirst().m_task.m_task );
+      LeadComponent component = byRoot.get( findLeadRoot( parents, first ) );
       if ( component != null )
         component.m_resources.add( resource );
     }
@@ -2281,23 +2418,27 @@ final class TaskDateCalculation
   }
 
   /************************************* replayLeadComponent *************************************/
-  private void replayLeadComponent( LeadComponent component, DateTime limit, Map<Integer, DateTime> profile,
-      boolean bookDeferredFinishes )
+  private void replayLeadComponent( LeadComponent component, DateTime limit, ReplayCandidate candidate )
   {
-    // trial work is private until its own dates and physical grants validate together
+    // charge each distinct date and booking combination within the existing replay allowance
+    if ( component.m_triedReplays.size() >= 2 * MAX_LEAD_TRIALS || !component.m_triedReplays.add( candidate ) )
+      return;
+
+    var profile = candidate.profile();
+    var bookings = candidate.bookings();
     m_leadTrialCount++;
     m_leadTrialTaskVisits += component.m_tasks.size();
-    var trial = new TaskDateCalculation( this, component, profile, bookDeferredFinishes );
+    var trial = new TaskDateCalculation( this, component, candidate, m_workBudget );
     AllocationStore allocations = trial.new SharedTimeline( limit ).calculate();
     LeadTrial result = null;
-    boolean verifiedBookings = false;
-    Map<Integer, DateTime> overlap = bookDeferredFinishes ? new LinkedHashMap<>() : Map.of();
-    Map<Integer, DateTime> late = bookDeferredFinishes ? new LinkedHashMap<>() : Map.of();
+    Set<Integer> failedBookings = Set.of();
+    Map<Integer, DateTime> overlap = bookings.isEmpty() ? Map.of() : new LinkedHashMap<>();
+    Map<Integer, DateTime> late = bookings.isEmpty() ? Map.of() : new LinkedHashMap<>();
     if ( m_workBudget.getStopReason() == null )
       try
       {
-        if ( bookDeferredFinishes )
-          verifiedBookings = trial.verifyDeferredFinishes( limit, component.m_finishIssues, overlap, late );
+        if ( !bookings.isEmpty() )
+          failedBookings = trial.verifyDeferredFinishes( limit, component.m_finishIssues, overlap, late );
         result = trial.evaluateLeadTrial( trial.m_leadSuccessors );
       }
       catch ( TaskFailure failure )
@@ -2307,7 +2448,7 @@ final class TaskDateCalculation
     if ( result == null )
       return;
 
-    if ( !bookDeferredFinishes || verifiedBookings )
+    if ( failedBookings.isEmpty() )
     {
       result.issues().forEach( ( task, issue ) ->
       {
@@ -2318,13 +2459,23 @@ final class TaskDateCalculation
           component.m_issues.put( task, issue );
       } );
       // prefer a verified booking when it retains as many lead starts as the current selection
-      boolean addsBooking = verifiedBookings && !component.hasVerifiedBookings();
+      boolean addsBooking = bookings.size() > component.verifiedBookingCount();
       if ( result.valid() && ( result.validatedStarts() > component.m_verifiedStarts
           || addsBooking && result.validatedStarts() == component.m_verifiedStarts ) )
       {
         component.m_verifiedStarts = result.validatedStarts();
-        component.m_selected = new VerifiedReplay( trial.m_statesByTask, allocations, verifiedBookings );
+        component.m_selected = new VerifiedReplay( trial.m_statesByTask, allocations, candidate );
       }
+    }
+
+    // revalidate surviving bookings on their own timeline before publishing any of their work
+    if ( !failedBookings.isEmpty() && failedBookings.size() < bookings.size() )
+    {
+      var remaining = new LinkedHashSet<>( bookings );
+      remaining.removeAll( failedBookings );
+      var retry = new ReplayCandidate( profile, Set.copyOf( remaining ) );
+      if ( !component.m_triedReplays.contains( retry ) )
+        component.m_bookingRetries.add( retry );
     }
 
     // retain existing FF floors while revising ordinary leads in the same component
@@ -2350,14 +2501,17 @@ final class TaskDateCalculation
   }
 
   /************************************* verifyDeferredFinishes **********************************/
-  private boolean verifyDeferredFinishes( DateTime limit, Map<Task, String> issues, Map<Integer, DateTime> overlap,
-      Map<Integer, DateTime> late )
+  private Set<Integer> verifyDeferredFinishes( DateTime limit, Map<Task, FinishIssue> issues,
+      Map<Integer, DateTime> overlap, Map<Integer, DateTime> late )
   {
     // validate every speculative booking against the required boundaries from the same allocation run
-    boolean valid = true;
+    var failed = new LinkedHashSet<Integer>();
     for ( TaskState state : m_deferredFinishTasks )
     {
-      String firstIssue = null;
+      if ( !m_trialBookings.contains( state.m_taskNumber ) )
+        continue;
+
+      FinishIssue firstIssue = null;
       for ( Dependency link : state.m_deferredFinishLinks )
       {
         TaskState predecessor = m_statesByTask.get( link.task );
@@ -2366,7 +2520,13 @@ final class TaskDateCalculation
         DateTime source = usesStart ? ( predecessor.m_startValidated ? predecessor.m_timing.getStart() : null )
             : predecessor.m_timing.getRoundedEnd();
         String issue;
-        if ( source == null )
+        // zero-lag deferred SF uses an entered source start, even if its prerequisites prevent validation
+        boolean fixedConflict = usesStart && finish != null
+            && finish.toSerialMilliseconds() < predecessor.m_enteredStart.toSerialMilliseconds();
+        if ( fixedConflict )
+          issue = "calculated rounded finish " + finish + " conflicts with " + dependencyLinkText( link )
+              + "; required finish is at or after " + predecessor.m_enteredStart;
+        else if ( source == null )
         {
           issue = ( usesStart ? "predecessor start not validated for " : "predecessor rounded finish unavailable for " )
               + dependencyLinkText( link ) + " with the booking in place";
@@ -2404,16 +2564,18 @@ final class TaskDateCalculation
           }
         }
 
-        if ( firstIssue == null )
-          firstIssue = issue;
+        if ( firstIssue == null || fixedConflict && !firstIssue.fixedConflict() )
+          firstIssue = new FinishIssue( issue, fixedConflict );
       }
       if ( firstIssue != null )
       {
-        issues.put( state.m_task, firstIssue );
-        valid = false;
+        FinishIssue previous = issues.get( state.m_task );
+        if ( previous == null || !previous.fixedConflict() )
+          issues.put( state.m_task, firstIssue );
+        failed.add( state.m_taskNumber );
       }
     }
-    return valid;
+    return failed;
   }
 
   /**************************************** suggestWorkStart *************************************/
@@ -2479,19 +2641,32 @@ final class TaskDateCalculation
         if ( selected.m_pendingResourceLead )
           retainLeadIssue( selected, component.m_issues.get( selected.m_task ) );
       }
-      if ( !component.hasVerifiedBookings() )
-        for ( TaskState fallbackTask : component.m_deferredFinishes )
+      for ( TaskState fallbackTask : component.m_deferredFinishes )
+      {
+        if ( component.m_selected != null
+            && component.m_selected.candidate().bookings().contains( fallbackTask.m_taskNumber ) )
+          continue;
+
+        TaskState selected = replacements.getOrDefault( fallbackTask.m_task, fallbackTask );
+        FinishIssue issue = component.m_finishIssues.get( selected.m_task );
+        if ( ( selected.m_startValidated || selected.hasPositiveWorkTarget() ) && issue != null )
         {
-          TaskState selected = replacements.getOrDefault( fallbackTask.m_task, fallbackTask );
-          String issue = component.m_finishIssues.get( selected.m_task );
-          if ( ( selected.m_startValidated || selected.hasPositiveWorkTarget() ) && issue != null )
-          {
-            selected.m_failure = new TaskFailure(
-                "Task " + selected.m_taskNumber + ": booking withheld because " + issue );
-            setTiming( selected, selected.m_enteredStart, selected.m_enteredFinish, null );
-          }
+          selected.m_failure = new TaskFailure(
+              "Task " + selected.m_taskNumber + ": booking withheld because " + issue.message() );
+          setTiming( selected, selected.m_enteredStart, selected.m_enteredFinish, null );
         }
+      }
     }
+    var allocations = components.stream().filter( component -> component.m_selected != null )
+        .map( component -> component.m_selected.allocations() ).toList();
+    return mergeReplayResults( replacements, allocations, fallback );
+  }
+
+  /************************************** mergeReplayResults *************************************/
+  private AllocationStore mergeReplayResults( Map<Task, TaskState> replacements, List<AllocationStore> replays,
+      AllocationStore fallback )
+  {
+    // install complete replays for the affected components and keep the rest of the selected timeline
     if ( replacements.isEmpty() )
       return fallback;
 
@@ -2503,13 +2678,9 @@ final class TaskDateCalculation
     for ( int row = 0; row < fallback.size(); row++ )
       if ( !replacements.containsKey( fallback.getTask( row ) ) )
         appendLeadAllocation( builder, fallback, row );
-    for ( LeadComponent component : components )
-      if ( component.m_selected != null )
-      {
-        AllocationStore allocations = component.m_selected.allocations();
-        for ( int row = 0; row < allocations.size(); row++ )
-          appendLeadAllocation( builder, allocations, row );
-      }
+    for ( AllocationStore allocations : replays )
+      for ( int row = 0; row < allocations.size(); row++ )
+        appendLeadAllocation( builder, allocations, row );
     return builder.build();
   }
 
@@ -3171,13 +3342,448 @@ final class TaskDateCalculation
     // stage leaf results, then roll up the project and summaries in the same admitted attempt
     var staged = admission.calculate();
     var results = new IdentityHashMap<>( staged.results() );
+    // keep the ordinary result as the fallback for optional contention repair
+    if ( staged.firstFailure() != null && m_hasFixedWork && m_summaryProfile == null
+        && m_workBudget.getStopReason() == null )
+      m_allocations = new ContentionRepair().repair( admission.m_limit, results, staged.allocations() );
+
+    IllegalArgumentException firstFailure = null;
     for ( TaskState state : m_orderedTasks )
+    {
       m_summaries.addLeaf( state.m_taskNumber, results.get( state.m_task ),
           state.m_measuredResources == state.m_resourceSearches, state.m_hasAllocationRows );
+      if ( firstFailure == null )
+        firstFailure = state.m_failure;
+    }
+    firstFailure = m_summaries.appendResults( results, firstFailure, m_orderedTasks.isEmpty(), admission.m_limit,
+        m_calendar, m_summaryProfile );
+    return new StagedResults<>( Collections.unmodifiableMap( results ), firstFailure, m_allocations );
+  }
 
-    var firstFailure = m_summaries.appendResults( results, staged.firstFailure(), m_orderedTasks.isEmpty(),
-        admission.m_limit, m_calendar, m_summaryProfile );
-    return new StagedResults<>( Collections.unmodifiableMap( results ), firstFailure, staged.allocations() );
+  // one verified single-task postponement and the resulting calculated values for its component
+  private record ContentionReplay( Map<Task, TaskState> states, AllocationStore allocations,
+      Map<Task, TaskResult> results, long delay )
+  {
+  }
+
+  // uses the remaining replay allowance to try ordinary lower-ranked work later
+  private final class ContentionRepair
+  {
+    private final ScheduleWorkBudget m_budget = m_workBudget.forkRemaining(); // optional trials preserve the ordinary result on a stop
+
+    /******************************************** repair *******************************************/
+    private AllocationStore repair( DateTime limit, Map<Task, TaskResult> results, AllocationStore fallback )
+    {
+      // trace the conflicts once and skip all roots with a proven capacity shortfall
+      var diagnostics = new LatestDateDiagnostics();
+      var dates = new IdentityHashMap<TaskState, LatestDates>();
+      var shortfalls = new IdentityHashMap<Task, String>();
+      for ( TaskState state : m_orderedTasks )
+      {
+        if ( state.m_failure == null || state.m_failure.m_kind != FailureKind.FIXED_START_CONFLICT )
+          continue;
+
+        try
+        {
+          LatestDates traced = diagnostics.trace( state );
+          if ( traced.shortfall() != null )
+            shortfalls.put( state.m_task, traced.shortfall() );
+          else
+            dates.put( state, traced );
+        }
+        catch ( TaskFailure exhausted )
+        {
+          break;
+        }
+        catch ( ArithmeticException overflow )
+        {
+          // a trace outside the stored range supplies no candidate or proof for this conflict
+        }
+      }
+      if ( dates.isEmpty() )
+      {
+        shortfalls.forEach( ( task, detail ) -> explain( results, task, detail ) );
+        return fallback;
+      }
+
+      // recover the selected ordinary trial and its spent replay slots for each connected set
+      var ordinary = new IdentityHashMap<Task, LeadComponent>();
+      for ( LeadComponent component : m_leadComponents )
+        ordinary.put( component.m_tasks.getFirst().m_task, component );
+
+      var replacements = new IdentityHashMap<Task, TaskState>();
+      var allocations = new ArrayList<AllocationStore>();
+      for ( LeadComponent component : findLeadComponents( dates.keySet() ) )
+      {
+        var roots = component.m_tasks.stream().filter( dates::containsKey ).toList();
+        if ( roots.isEmpty() || m_budget.getStopReason() != null )
+          continue;
+
+        LeadComponent previous = ordinary.get( component.m_tasks.getFirst().m_task );
+        int spent = previous == null ? 0 : previous.m_triedReplays.size();
+        int allowance = Math.min( MAX_CONTENTION_TRIALS, 2 * MAX_LEAD_TRIALS - spent );
+        if ( allowance == 0 )
+          continue;
+
+        ReplayCandidate base = previous == null || previous.m_selected == null ? new ReplayCandidate( null, Set.of() )
+            : previous.m_selected.candidate();
+        var candidates = new LinkedHashSet<Postponement>();
+        try
+        {
+          for ( TaskState root : roots )
+            findCandidates( component, dates.get( root ), fallback, limit, allowance, candidates );
+        }
+        catch ( TaskFailure exhausted )
+        {
+          break;
+        }
+
+        ContentionReplay best = null;
+        for ( Postponement postponement : candidates )
+        {
+          if ( m_budget.getStopReason() != null )
+            break;
+          var candidate = new ReplayCandidate( base.profile(), base.bookings(), postponement );
+          ContentionReplay trial = replay( component, roots, candidate, limit, results );
+          if ( trial != null && ( best == null || trial.delay() < best.delay() ) )
+            best = trial;
+        }
+        if ( best != null )
+        {
+          replacements.putAll( best.states() );
+          allocations.add( best.allocations() );
+          results.putAll( best.results() );
+        }
+        if ( !candidates.isEmpty() )
+          for ( TaskState root : roots )
+            explain( results, root.m_task, "No verified contention repair was found within the bounded search." );
+      }
+
+      // restore conclusive evidence after publishing any improved timeline in the same component
+      shortfalls.forEach( ( task, detail ) -> explain( results, task, detail ) );
+      return mergeReplayResults( replacements, allocations, fallback );
+    }
+
+    /********************************************* explain *****************************************/
+    private void explain( Map<Task, TaskResult> results, Task task, String detail )
+    {
+      // augment the retained fixed-start explanation without altering dates, warnings or work
+      TaskResult result = results.get( task );
+      TaskTiming timing = result.timing();
+      if ( timing.getStartStatus() == null )
+        return;
+
+      String reason = timing.getStartStatus() + ". " + detail;
+      var explained = new TaskTiming( timing.getStart(), timing.getEnd(), reason, reason, timing.getRoundedEnd() );
+      results.put( task, new TaskResult( explained, result.values(), result.warnings() ) );
+    }
+
+    /**************************************** findCandidates ***************************************/
+    private void findCandidates( LeadComponent component, LatestDates dates, AllocationStore fallback, DateTime limit,
+        int allowance, Set<Postponement> candidates )
+    {
+      // find lower-ranked work whose retained allocation or rounding hold overlaps a missed work window
+      for ( TaskState needed : component.m_tasks )
+      {
+        if ( candidates.size() == allowance )
+          return;
+        if ( !needed.hasPositiveWorkTarget() || needed.m_fixedWork.emptyBasis() || needed.m_candidateStart == null
+            || needed.m_timelineAssignments == null )
+          continue;
+
+        LatestFinish finish = dates.finishes().get( needed );
+        DateTime startBy = dates.starts().get( needed );
+        DateTime from = needed.m_candidateStart;
+        DateTime until = null;
+        if ( finish != null && laterOrMissing( needed.m_timing.getRoundedEnd(), finish.date() ) )
+          until = EndRounding.latestNormalFinish( finish.date(), from, needed.m_rounding );
+        if ( startBy != null && laterOrMissing( needed.m_startValidated ? needed.m_timing.getStart() : null, startBy )
+            && startBy.toSerialMilliseconds() < limit.toSerialMilliseconds() )
+        {
+          DateTime afterStart = startBy.plusMilliseconds( 1 );
+          if ( until == null || afterStart.toSerialMilliseconds() > until.toSerialMilliseconds() )
+            until = afterStart;
+        }
+        if ( until == null || until.toSerialMilliseconds() <= from.toSerialMilliseconds() )
+          continue;
+
+        for ( NamedAssignment assignment : needed.m_timelineAssignments )
+        {
+          var rows = fallback.getAllocations( assignment.m_timelineResource.m_resource.resource() );
+          for ( int row = 0; row < rows.size(); row++ )
+          {
+            if ( candidates.size() == allowance )
+              return;
+            m_budget.reserveIntervalWork( 1 );
+            if ( rows.getStartMillis( row ) >= until.toSerialMilliseconds()
+                || rows.getEndMillis( row ) <= from.toSerialMilliseconds() )
+              continue;
+            TaskState blocker = m_statesByTask.get( rows.getTask( row ) );
+            if ( blocker == null || STATE_ORDER.compare( blocker, needed ) <= 0 || blocker.m_enteredStart != null
+                || !blocker.hasPositiveWorkTarget() || blocker.m_earlyStart || blocker.m_resourceLeads != null
+                || blocker.m_deferredFinishLinks != null || blocker.m_timing.getRoundedEnd() == null )
+              continue;
+
+            // try yielding at the contender's eligibility, then clearing its whole necessary work window
+            for ( DateTime floor : List.of( from, until ) )
+              if ( candidates.size() < allowance
+                  && blocker.m_timing.getStart().toSerialMilliseconds() < floor.toSerialMilliseconds() )
+                candidates.add( new Postponement( blocker, floor ) );
+          }
+        }
+      }
+    }
+
+    /********************************************** replay *****************************************/
+    private ContentionReplay replay( LeadComponent component, List<TaskState> roots, ReplayCandidate candidate,
+        DateTime limit, Map<Task, TaskResult> baseline )
+    {
+      // use the original priority comparator and validate all speculative links against the trial itself
+      TaskState blocker = candidate.postponement().blocker();
+      m_contentionTrialCount++;
+      try
+      {
+        var trial = new TaskDateCalculation( TaskDateCalculation.this, component, candidate, m_budget );
+        AllocationStore measured = trial.new SharedTimeline( limit ).calculate();
+        if ( m_budget.getStopReason() != null || roots.stream()
+            .noneMatch( root -> trial.m_statesByTask.get( root.m_task ).m_timing.getRoundedEnd() != null ) )
+          return null;
+        if ( !candidate.bookings().isEmpty() && !trial
+            .verifyDeferredFinishes( limit, new IdentityHashMap<>(), new LinkedHashMap<>(), new LinkedHashMap<>() )
+            .isEmpty() )
+          return null;
+        if ( !trial.evaluateLeadTrial( trial.m_leadSuccessors ).valid() )
+          return null;
+
+        // compare against the ordinary component and retain only a fully verified set of results
+        trial.m_allocations = measured;
+        var results = new IdentityHashMap<Task, TaskResult>();
+        for ( TaskState state : trial.m_orderedTasks )
+        {
+          m_budget.reserveIntervalWork( 1 );
+          TaskResult result = trial.calculateTaskResult( state );
+          if ( m_budget.getStopReason() != null
+              || !preservesResult( baseline.get( state.m_task ), result, STATE_ORDER.compare( state, blocker ) < 0 ) )
+            return null;
+
+          results.put( state.m_task, result );
+        }
+        long delay = trial.m_statesByTask.get( blocker.m_task ).m_timing.getStart().toSerialMilliseconds()
+            - blocker.m_timing.getStart().toSerialMilliseconds();
+        return new ContentionReplay( trial.m_statesByTask, measured, results, delay );
+      }
+      catch ( TaskFailure | ArithmeticException failure )
+      {
+        // retain the ordinary result if an optional candidate exceeds the budget or date range
+        return null;
+      }
+    }
+
+    /****************************************** preservesResult ************************************/
+    private boolean preservesResult( TaskResult before, TaskResult after, boolean higherRank )
+    {
+      // preserve every verified boundary and protect earlier-ranked tasks against delays or lost credit
+      TaskTiming old = before.timing();
+      TaskTiming candidate = after.timing();
+      DateTime oldStart = old.getStartStatus() == null ? old.getStart() : null;
+      DateTime newStart = candidate.getStartStatus() == null ? candidate.getStart() : null;
+      DateTime oldEnd = oldStart == null ? null : old.getEnd();
+      DateTime newEnd = newStart == null ? null : candidate.getEnd();
+      if ( oldStart != null && newStart == null || oldEnd != null && newEnd == null
+          || old.getRoundedEnd() != null && candidate.getRoundedEnd() == null )
+        return false;
+      return !higherRank || ( oldStart == null || !laterOrMissing( newStart, oldStart ) )
+          && ( oldEnd == null || !laterOrMissing( newEnd, oldEnd ) )
+          && ( old.getRoundedEnd() == null || !laterOrMissing( candidate.getRoundedEnd(), old.getRoundedEnd() ) )
+          && retainsCredit( before.values().getWorkMillis(), after.values().getWorkMillis() )
+          && retainsCredit( before.values().getWorkDays(), after.values().getWorkDays() );
+    }
+
+    /******************************************** retainsCredit ************************************/
+    private boolean retainsCredit( Double before, Double after )
+    {
+      // tolerate a final-precision difference from summing the same work in different intervals
+      return before == null || after != null && after >= Math.nextDown( before );
+    }
+  }
+
+  /******************************************* laterOrMissing ************************************/
+  private static boolean laterOrMissing( DateTime actual, DateTime bound )
+  {
+    // report a missed boundary when it is unavailable or later than the allowed instant
+    return actual == null || actual.toSerialMilliseconds() > bound.toSerialMilliseconds();
+  }
+
+  // upper bound on a predecessor finish and the link that imposes it
+  private record LatestFinish( DateTime date, int successor, Dependency link )
+  {
+  }
+
+  // latest dates traced back from one fixed start, and any conclusive shortage
+  private record LatestDates( Map<TaskState, DateTime> starts, Map<TaskState, LatestFinish> finishes, String shortfall )
+  {
+  }
+
+  // traces necessary latest dates without changing the selected timeline or sharing its budget
+  private final class LatestDateDiagnostics
+  {
+    private final ScheduleWorkBudget m_budget   = new ScheduleWorkBudget( MAX_CALENDAR_WORK ); // optional diagnostic work
+    private final WorkingCalendar    m_calendar = date -> day( m_projectCalendar, date );      // diagnostic project calendar
+
+    /******************************************** trace ********************************************/
+    private LatestDates trace( TaskState fixed )
+    {
+      // propagate the tightest start and rounded finish bounds per leaf for this fixed date
+      var starts = new IdentityHashMap<TaskState, DateTime>();
+      var finishes = new IdentityHashMap<TaskState, LatestFinish>();
+      starts.put( fixed, fixed.m_enteredStart );
+      for ( TaskState state : m_orderedTasks.reversed() )
+      {
+        m_budget.reserveIntervalWork( 1 );
+        DateTime latestStart = starts.get( state );
+        LatestFinish latestFinish = finishes.get( state );
+        if ( latestFinish != null )
+        {
+          if ( state.hasPositiveWorkTarget() )
+          {
+            String detail = capacityShortfall( state, latestFinish );
+            if ( detail != null )
+              return new LatestDates( starts, finishes, detail );
+          }
+          else if ( state.m_duration != null && state.m_durationMillis >= 0 )
+          {
+            DateTime fromFinish = latestWorkingStart( state, latestFinish.date() );
+            if ( fromFinish != null
+                && ( latestStart == null || fromFinish.toSerialMilliseconds() < latestStart.toSerialMilliseconds() ) )
+              latestStart = fromFinish;
+          }
+        }
+        if ( latestStart == null || state.m_predecessors == null )
+          continue;
+
+        m_budget.reserveIntervalWork( state.m_predecessors.length );
+        for ( Dependency link : state.m_predecessors )
+        {
+          if ( !DependencyBounds.supportsLatestDate( link ) )
+            continue;
+          TaskState source = m_statesByTask.get( link.task );
+          DateTime floor = source.m_enteredStart == null ? m_planStart : source.m_enteredStart;
+          DateTime date = DependencyBounds.latestPredecessorDate( link, latestStart, floor, m_calendar );
+          if ( date == null )
+            continue;
+          if ( link.type.usesPredecessorStart() )
+            starts.merge( source, date, ( a, b ) -> a.toSerialMilliseconds() <= b.toSerialMilliseconds() ? a : b );
+          else
+          {
+            LatestFinish previous = finishes.get( source );
+            if ( previous == null || date.toSerialMilliseconds() < previous.date().toSerialMilliseconds() )
+              finishes.put( source, new LatestFinish( date, state.m_taskNumber, link ) );
+          }
+        }
+      }
+      return new LatestDates( starts, finishes, null );
+    }
+
+    /*************************************** latestWorkingStart ************************************/
+    private DateTime latestWorkingStart( TaskState state, DateTime latestFinish )
+    {
+      // undo finish rounding before reversing the duration, and check the same forward duration
+      DateTime floor = state.m_enteredStart == null ? m_planStart : state.m_enteredStart;
+      DateTime normal = EndRounding.latestNormalFinish( latestFinish, floor, state.m_rounding );
+      if ( normal == null )
+        return null;
+      DateTime start = m_calendar.advanceWorkingMillis( normal, state.m_durationMillis, Direction.BACKWARD, floor );
+      if ( start == null
+          || m_calendar.advanceWorkingMillis( start, state.m_durationMillis, Direction.FORWARD, normal ) == null )
+        return null;
+      return start;
+    }
+
+    /**************************************** capacityShortfall ************************************/
+    private String capacityShortfall( TaskState state, LatestFinish bound )
+    {
+      // prove shortfall only for time-based work with an independently prepared single-resource cap
+      if ( state.usesResourceDays() || state.m_resourceSearches != 1 || state.m_groupAllocator != null )
+        return null;
+      NamedAssignment assignment = state.m_timelineAssignments.getFirst();
+      NamedResource resource = assignment.m_timelineResource.m_resource;
+      DateTime earliest = independentStartFloor( state );
+      long from = Math.max( earliest.toSerialMilliseconds(), resource.start() );
+      DateTime normal = EndRounding.latestNormalFinish( bound.date(), DateTime.MIN_VALUE, state.m_rounding );
+      long until = normal == null ? from : Math.min( normal.toSerialMilliseconds(), resource.end() );
+
+      // give the task every working millisecond allowed by its cap and availability, ignoring contention and holds
+      WorkingCalendar resourceCalendar = date -> day( resource.calendar(), date );
+      long millis = until <= from ? 0
+          : resourceCalendar.workingMillisBetween( DateTime.ofSerialMilliseconds( from ),
+              DateTime.ofSerialMilliseconds( until ) );
+      long target100 = state.m_fixedWork.millis() * 100;
+      int units100 = assignment.m_cap100;
+      if ( millis > ( target100 - 1 ) / units100 )
+        return null;
+
+      long possible100 = millis * units100;
+      var units = BigDecimal.valueOf( units100, 2 ).stripTrailingZeros().toPlainString();
+      return "Capacity shortfall on task " + state.m_taskNumber + ": " + dependencyLinkText( bound.link() )
+          + " into task " + bound.successor() + " requires a rounded finish by " + bound.date() + ". From " + earliest
+          + ", " + state.m_task.getValue( Task.FIELD.Resources.ordinal() ) + " at " + units
+          + " units can supply at most " + personHours( possible100 ) + " of " + personHours( target100 )
+          + " person-hours (" + personHours( target100 - possible100 )
+          + " person-hours short), even without contention.";
+    }
+
+    /************************************* independentStartFloor ***********************************/
+    private DateTime independentStartFloor( TaskState state )
+    {
+      // ignore allocation-dependent bounds so the available work window can only become larger
+      if ( state.m_enteredStart != null )
+        return state.m_enteredStart;
+      DateTime floor = m_planStart;
+      if ( state.m_predecessors != null )
+      {
+        m_budget.reserveIntervalWork( state.m_predecessors.length );
+        for ( Dependency link : state.m_predecessors )
+        {
+          if ( !DependencyBounds.supportsLatestDate( link ) )
+            continue;
+
+          TaskState source = m_statesByTask.get( link.task );
+          boolean usesStart = link.type.usesPredecessorStart();
+          // an entered boundary cannot move even if validating its prerequisites required allocation
+          boolean fixed = usesStart ? source.m_enteredStart != null : source.m_enteredFinish != null;
+          if ( !fixed && !isIndependentBoundary( source, link.type ) )
+            continue;
+
+          DateTime start = source.m_startValidated ? source.m_timing.getStart() : null;
+          DateTime finish = source.m_timing.getRoundedEnd();
+          if ( ( usesStart ? start : finish ) != null )
+          {
+            DateTime required = DependencyBounds.calculateRequiredDate( link, start, finish, m_calendar,
+                DateTime.MAX_VALUE );
+            if ( required != null )
+              floor = laterDate( floor, required );
+          }
+        }
+      }
+      return floor;
+    }
+
+    /********************************************** day ********************************************/
+    private DayType day( Calendar calendar, Date date )
+    {
+      // charge project and resource calendar visits to the diagnostic budget only
+      m_budget.reserveCalendarVisit();
+      return calendar.getDayType( date );
+    }
+
+    /***************************************** personHours *****************************************/
+    private String personHours( long work100 )
+    {
+      // format hundredths of a resource-millisecond without rounding a small positive shortage to zero
+      return BigDecimal.valueOf( work100 )
+          .divide( BigDecimal.valueOf( 100 * Time.MILLIS_PER_HOUR ), 12, RoundingMode.HALF_UP ).stripTrailingZeros()
+          .toPlainString();
+    }
   }
 
   // one admitted summary bound and the leaf selected to supply a finish, if necessary
@@ -3565,8 +4171,8 @@ final class TaskDateCalculation
           profile.m_finishBlocked.putIfAbsent( target, new SummaryProfile.Blocked( link, reason ) );
       }
     }
-    var trial = new TaskDateCalculation( this, m_orderedTasks, m_namedResources, null, false,
-        new SummaryCalculation( m_summaries ), profile );
+    var trial = new TaskDateCalculation( this, m_orderedTasks, m_namedResources, new ReplayCandidate( null, Set.of() ),
+        new SummaryCalculation( m_summaries ), profile, m_workBudget );
     var staged = trial.stagePlanResults( trial.admitResultsWithProject( limit ) );
     for ( TaskState state : trial.m_orderedTasks )
     {
@@ -3701,11 +4307,15 @@ final class TaskDateCalculation
         candidate = bound;
       }
     }
+    // a contention trial can postpone ordinary ASAP work, including tasks without predecessors
+    if ( m_postponement != null && state.m_task == m_postponement.blocker().m_task )
+      candidate = laterDate( candidate, m_postponement.floor() );
+
     if ( state.m_predecessors == null )
       return applySummaryFinishFloor( state, candidate, limit );
 
     boolean deferredWork = state.m_deferredFinishLinks != null && state.hasPositiveWorkTarget();
-    if ( deferredWork && !m_bookDeferredFinishes )
+    if ( deferredWork && !m_trialBookings.contains( state.m_taskNumber ) )
       throw new TaskFailure( "Task " + state.m_taskNumber + ": booking withheld for "
           + dependencyLinkText( state.m_deferredFinishLinks.getFirst() )
           + " because the finish link could not be verified within the bounded search" );
@@ -3737,7 +4347,7 @@ final class TaskDateCalculation
         if ( state.m_enteredStart != null )
           throw new TaskFailure( "Task " + state.m_taskNumber + ": entered start " + state.m_enteredStart
               + " conflicts with " + dependency.type + " on task " + predecessor.m_taskNumber
-              + "; required start is at or after " + bound );
+              + "; required start is at or after " + bound, FailureKind.FIXED_START_CONFLICT );
         candidate = bound;
       }
     }

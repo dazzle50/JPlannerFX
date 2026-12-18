@@ -106,8 +106,15 @@ final class IntervalProgress
     /**************************************** constructor ****************************************/
     ExactWorkTarget( long target )
     {
-      // start with whole resource-milliseconds or hundredths of a resource-day
-      m_remaining = ExactFraction.of( target, 1 );
+      // initialise the exact clock for a whole resource-millisecond target
+      this( ExactFraction.of( target, 1 ) );
+    }
+
+    /**************************************** constructor ****************************************/
+    ExactWorkTarget( ExactFraction target )
+    {
+      // start with work in the same units as the exact earning rate
+      m_remaining = target;
     }
 
     /************************************** findCompletion ****************************************/

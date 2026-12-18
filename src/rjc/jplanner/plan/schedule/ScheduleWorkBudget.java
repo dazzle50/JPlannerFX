@@ -43,6 +43,15 @@ final class ScheduleWorkBudget
     m_remainingDates = calendarLimit;
   }
 
+  /*************************************** forkRemaining *****************************************/
+  ScheduleWorkBudget forkRemaining()
+  {
+    // optional replays can spend the remaining allowance without invalidating the already staged fallback
+    var budget = new ScheduleWorkBudget( m_remainingDates );
+    budget.m_remainingIntervalWork = m_remainingIntervalWork;
+    return budget;
+  }
+
   /************************************** reserveCalendarVisit ***********************************/
   void reserveCalendarVisit()
   {

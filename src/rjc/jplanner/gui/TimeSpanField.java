@@ -41,15 +41,12 @@ public class TimeSpanField extends ButtonField
   private Unit                m_unit  = Unit.DAYS; // selected unit, retained while blank
   private boolean             m_updating;          // suppress parsing while normalising text
   private boolean             m_valid = true;      // current text is valid, including blank input
-  private final boolean       m_workTarget;        // only fixed-work units
-
-  private static String       WORK_UNITS;
+  private final boolean       m_workTarget;        // use Work-specific feedback for invalid input
 
   /**************************************** constructor ******************************************/
   public TimeSpanField()
   {
     // create a control for general time-span inputs
-    WORK_UNITS = "Work units are seconds (S), minutes (M), hours (H) and equivalent resource-days (d).";
     this( false );
   }
 
@@ -59,8 +56,10 @@ public class TimeSpanField extends ButtonField
     // retain the standard spin controls and explain the Work units where applicable
     m_workTarget = workTarget;
     if ( m_workTarget )
-      setTooltip( new Tooltip(
-          WORK_UNITS + "\nResource-days accrue according to the assigned resources' calendars and day weights." ) );
+      setTooltip( new Tooltip( "Work units are seconds (S), minutes (M), hours (H), equivalent resource-days (d), "
+          + "weeks (w), months (m) and years (y).\nWeeks use the project calendar cycle average. Months and years "
+          + "use the year from the project start, including exceptions.\nResource-days accrue according to the "
+          + "assigned resources' calendars and day weights." ) );
     setRange( 0, 9999 );
     setButtonType( ButtonType.UP_DOWN );
 
@@ -137,6 +136,7 @@ public class TimeSpanField extends ButtonField
   /****************************************** checkText ******************************************/
   private void checkText()
   {
+    // parse the active unit and retain the last valid value while the user edits
     if ( m_updating )
       return;
 
@@ -153,14 +153,6 @@ public class TimeSpanField extends ButtonField
     if ( m_valid )
     {
       Unit selectedUnit = unit == null ? m_unit : unit;
-      if ( m_workTarget && !isWorkUnit( selectedUnit ) )
-      {
-        // reject the candidate while preserving the last valid work quantity and unit
-        m_valid = false;
-        showStatus();
-        return;
-      }
-
       number = number.replaceFirst( "^0+(?=[0-9])", "" );
       try
       {
@@ -198,17 +190,6 @@ public class TimeSpanField extends ButtonField
     showStatus();
   }
 
-  /***************************************** isWorkUnit ******************************************/
-  private static boolean isWorkUnit( Unit unit )
-  {
-    // allow clock-time units and equivalent resource-days for Work
-    return switch ( unit )
-    {
-      case SECONDS, MINUTES, HOURS, DAYS -> true;
-      default -> false;
-    };
-  }
-
   /***************************************** showStatus ******************************************/
   private void showStatus()
   {
@@ -218,7 +199,7 @@ public class TimeSpanField extends ButtonField
       if ( m_valid )
         getStatus().update( Level.INFO, m_span == null ? "" : m_span.toStringLong() );
       else
-        getStatus().update( Level.ERROR, m_workTarget ? "Invalid Work target. " + WORK_UNITS : "Invalid duration" );
+        getStatus().update( Level.ERROR, m_workTarget ? "Invalid Work target" : "Invalid duration" );
     }
   }
 
@@ -270,28 +251,14 @@ public class TimeSpanField extends ButtonField
   @Override
   public void setValue( Object value )
   {
+    // accept a time-span, a unit shortcut or a numeric value from the spin control
     if ( value instanceof String text )
     {
       String compact = text.replaceAll( "\\s+", "" );
       if ( compact.length() == 1 && Unit.fromChar( compact.charAt( 0 ) ) != null )
       {
-        Unit unit = Unit.fromChar( compact.charAt( 0 ) );
-        if ( m_workTarget )
-        {
-          String current = getText();
-          Unit visibleUnit = current == null || current.isEmpty() ? null
-              : Unit.fromChar( current.charAt( current.length() - 1 ) );
-          if ( !isWorkUnit( unit ) || visibleUnit != null && !isWorkUnit( visibleUnit ) )
-          {
-            // replace the visible suffix during Work validation or recovery, keeping its amount
-            setText( getValue().replaceFirst( "[SMHdwmy]$", "" ) + unit.abbreviation() );
-            positionCaret( numberEnd() );
-            return;
-          }
-        }
-
         // a supported shortcut retains blank and changes the unit of a copy of the last valid span
-        m_unit = unit;
+        m_unit = Unit.fromChar( compact.charAt( 0 ) );
         TimeSpan changed = TimeSpan.copyOf( m_span );
         if ( changed != null )
         {
@@ -319,8 +286,7 @@ public class TimeSpanField extends ButtonField
 
     if ( value instanceof TimeSpan span )
     {
-      if ( !m_workTarget || isWorkUnit( span.getUnit() ) )
-        m_unit = span.getUnit();
+      m_unit = span.getUnit();
       setText( span.toString() );
     }
     else

@@ -20,6 +20,7 @@ package rjc.jplanner.plan.schedule;
 
 import java.util.Objects;
 
+import rjc.jplanner.plan.TimeSpan.Unit;
 import rjc.jplanner.plan.calendars.WorkingCalendar;
 import rjc.jplanner.plan.days.DayType.Direction;
 import rjc.jplanner.plan.tasks.Dependency;
@@ -64,15 +65,7 @@ final class DependencyBounds
     return switch ( unit )
     {
       case SECONDS, MINUTES, HOURS -> {
-        int millisPerHundredth = switch ( unit )
-        {
-          case SECONDS -> Time.MILLIS_PER_SECOND / 100;
-          case MINUTES -> Time.MILLIS_PER_MINUTE / 100;
-          case HOURS -> Time.MILLIS_PER_HOUR / 100;
-          default -> throw new IllegalArgumentException( "Expected a working-time lag unit" );
-        };
-        // promote before taking the magnitude so Integer.MIN_VALUE cannot overflow.
-        long amount = Math.abs( (long) lag100ths ) * millisPerHundredth;
+        long amount = workingLagMillis( unit, lag100ths );
         Direction direction = forward ? Direction.FORWARD : Direction.BACKWARD;
         yield projectCalendar.advanceWorkingMillis( from, amount, direction, limit );
       }
@@ -96,5 +89,51 @@ final class DependencyBounds
       }
       case DAYS -> projectCalendar.shiftEquivalentDays( from, lag100ths, limit );
     };
+  }
+
+  /************************************* supportsLatestDate **************************************/
+  static boolean supportsLatestDate( Dependency dependency )
+  {
+    // allow FS and SS with zero or positive working-time lag in the backward pass
+    return dependency.type.constrainsSuccessorStart()
+        && ( dependency.lag100ths == 0 || dependency.lag100ths > 0 && switch ( dependency.lagUnit )
+        {
+          case SECONDS, MINUTES, HOURS -> true;
+          default -> false;
+        } );
+  }
+
+  /************************************ latestPredecessorDate ************************************/
+  static DateTime latestPredecessorDate( Dependency dependency, DateTime latestStart, DateTime floor,
+      WorkingCalendar calendar )
+  {
+    // back off the working lag, then confirm that the candidate fits the same forward rule
+    if ( latestStart.toSerialMilliseconds() < floor.toSerialMilliseconds() )
+      return null;
+    if ( dependency.lag100ths == 0 )
+      return latestStart;
+
+    DateTime source = calendar.advanceWorkingMillis( latestStart,
+        workingLagMillis( dependency.lagUnit, dependency.lag100ths ), Direction.BACKWARD, floor );
+    if ( source == null )
+      return null;
+    boolean usesStart = dependency.type.usesPredecessorStart();
+    DateTime required = calculateRequiredDate( dependency, usesStart ? source : null, usesStart ? null : source,
+        calendar, latestStart );
+    return required == null ? null : source;
+  }
+
+  /*************************************** workingLagMillis **************************************/
+  private static long workingLagMillis( Unit unit, int lag100ths )
+  {
+    // promote before taking the magnitude so Integer.MIN_VALUE cannot overflow
+    long millisPerHundredth = switch ( unit )
+    {
+      case SECONDS -> Time.MILLIS_PER_SECOND / 100;
+      case MINUTES -> Time.MILLIS_PER_MINUTE / 100;
+      case HOURS -> Time.MILLIS_PER_HOUR / 100;
+      default -> throw new IllegalArgumentException( "Expected a working-time lag unit" );
+    };
+    return Math.abs( (long) lag100ths ) * millisPerHundredth;
   }
 }

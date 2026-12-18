@@ -75,14 +75,8 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
     if ( !summary )
     {
       task.validateScheduledTiming( timing );
-      if ( type.hasFixedWork() )
-      {
-        var target = (TimeSpan) task.getValue( Task.FIELD.Work.ordinal() );
-        if ( target == null )
-          throw invalid( row, "Missing work target" );
-        if ( !isWorkingUnit( target.getUnit() ) )
-          throw invalid( row, "Invalid work target unit" );
-      }
+      if ( type.hasFixedWork() && task.getValue( Task.FIELD.Work.ordinal() ) == null )
+        throw invalid( row, "Missing work target" );
     }
 
     if ( complete )
