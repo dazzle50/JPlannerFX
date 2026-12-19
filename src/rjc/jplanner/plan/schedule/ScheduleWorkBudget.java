@@ -18,8 +18,6 @@
 
 package rjc.jplanner.plan.schedule;
 
-import java.util.Locale;
-
 import rjc.jplanner.plan.schedule.TaskDateCalculation.TaskFailure;
 
 /*************************************************************************************************/
@@ -59,8 +57,7 @@ final class ScheduleWorkBudget
     if ( m_remainingDates == 0 )
     {
       if ( m_stopReason == null )
-        recordStopReason(
-            String.format( Locale.ROOT, "Calculation limit reached after %,d calendar date visits", m_calendarLimit ) );
+        recordStopReason( "Calendar checking reached its limit. Review long date ranges and calendar gaps." );
       throw new TaskFailure( m_stopReason );
     }
     m_remainingDates--;
@@ -74,8 +71,7 @@ final class ScheduleWorkBudget
     {
       if ( m_stopReason == null )
         recordStopReason(
-            String.format( Locale.ROOT, "Calculation limit reached after %,d allocation interval measurements",
-                MAX_INTERVAL_WORK - m_remainingIntervalWork ) );
+            "Resource scheduling reached its limit. Review large resource groups and competing assignments." );
       m_remainingIntervalWork = 0;
       throw new TaskFailure( m_stopReason );
     }

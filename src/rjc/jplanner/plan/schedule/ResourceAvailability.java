@@ -106,7 +106,7 @@ public final class ResourceAvailability
     long first = from == null ? FIRST : from.getEpochDay() * DAY;
     long last = through == null ? LAST : ( through.getEpochDay() + 1L ) * DAY;
     if ( first >= last )
-      throw new IllegalArgumentException( "Through date precedes From date" );
+      throw new IllegalArgumentException( "Through can't be before From." );
 
     long minimumMillis = minimumWorkingMillis( minimumWorkingTime );
     var calendarWindows = new IdentityHashMap<Calendar, CalendarWindows>();
@@ -182,7 +182,7 @@ public final class ResourceAvailability
       case SECONDS -> quantity * Time.MILLIS_PER_SECOND;
       case MINUTES -> quantity * ( Time.MILLIS_PER_MINUTE / 100 );
       case HOURS -> quantity * ( Time.MILLIS_PER_HOUR / 100 );
-      default -> throw new IllegalArgumentException( "Enter minimum working time in seconds, minutes or hours" );
+      default -> throw new IllegalArgumentException( "Enter minimum working time in seconds, minutes, or hours." );
     };
   }
 

@@ -31,6 +31,7 @@ import javafx.scene.control.Alert.AlertType;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonBar.ButtonData;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.Background;
@@ -48,6 +49,7 @@ import rjc.jplanner.Main;
 import rjc.jplanner.gui.reports.AllocationReportWindow;
 import rjc.jplanner.gui.reports.ResourceAvailabilityWindow;
 import rjc.jplanner.gui.reports.ScheduleExceptionsWindow;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.table.signal.ObservableStatus;
 import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.view.editor.AbstractCellEditor;
@@ -58,15 +60,16 @@ import rjc.table.view.editor.AbstractCellEditor;
 
 public class MainWindow extends Scene
 {
-  private GridPane                   m_grid;                            // root grid layout container
-  private PlanContext                m_context;                         // plan context shared across main window components
-  private MenuBar                    m_menus;                           // menus at top of scene
-  private MainTabs                   m_tabs;                            // tabs containing application functionality
-  private HBox                       m_statusBar;                       // status bar at bottom of scene
-  private TextField                  m_jobField;                        // job status field in status bar
+  private GridPane                   m_grid;                                                    // root grid layout container
+  private PlanContext                m_context;                                                 // plan context shared across main window components
+  private MenuBar                    m_menus;                                                   // menus at top of scene
+  private MainTabs                   m_tabs;                                                    // tabs containing application functionality
+  private HBox                       m_statusBar;                                               // status bar at bottom of scene
+  private TextField                  m_jobField;                                                // job status field in status bar
+  private final Hyperlink            m_exceptionsLink = new Hyperlink( "Schedule Exceptions" ); // details for a partial schedule
 
-  private final Map<Stage, Runnable> m_reports = new LinkedHashMap<>(); // open reports and their refresh actions
-  private boolean                    m_confirmingUnsavedChanges;        // whether an unsaved-changes confirmation is active
+  private final Map<Stage, Runnable> m_reports        = new LinkedHashMap<>();                  // open reports and their refresh actions
+  private boolean                    m_confirmingUnsavedChanges;                                // whether an unsaved-changes confirmation is active
 
   /**************************************** constructor ******************************************/
   public MainWindow()
@@ -105,7 +108,7 @@ public class MainWindow extends Scene
   /************************************* createStatusBar *****************************************/
   private HBox createStatusBar( ObservableStatus status )
   {
-    // create two selectable text fields side by side
+    // create selectable status fields and a shortcut to the partial schedule details
     TextField statusField = new TextField();
     m_jobField = new TextField();
     for ( TextField field : new TextField[] { statusField, m_jobField } )
@@ -138,7 +141,10 @@ public class MainWindow extends Scene
       statusField.setStyle( status.getStyle() );
     } );
 
-    return new HBox( statusField, m_jobField );
+    m_exceptionsLink.setVisible( false );
+    m_exceptionsLink.managedProperty().bind( m_exceptionsLink.visibleProperty() );
+    m_exceptionsLink.setOnAction( _ -> showScheduleExceptions() );
+    return new HBox( statusField, m_exceptionsLink, m_jobField );
   }
 
   /*************************************** getJobTextField ***************************************/
@@ -224,7 +230,8 @@ public class MainWindow extends Scene
   /******************************* refreshSchedulePreflightFailure *******************************/
   public void refreshSchedulePreflightFailure()
   {
-    // update open banners without rebuilding tables from the rejected plan inputs
+    // offer the report and update open banners without rebuilding the retained rows
+    refreshScheduleExceptionsLink();
     for ( Stage report : m_reports.keySet() )
       if ( report instanceof ScheduleExceptionsWindow exceptions )
         exceptions.refreshPreflightFailure();
@@ -261,11 +268,12 @@ public class MainWindow extends Scene
 
     // translate schedule state into text
     var plan = m_context.getPlan();
+    refreshScheduleExceptionsLink();
     String status = plan.isScheduleOutOfDate() ? "Schedule out of date" : switch ( plan.getScheduleOutcome() )
     {
       case NONE -> "Not scheduled";
       case COMPLETE -> "Schedule complete";
-      case PARTIAL -> "Schedule partial";
+      case PARTIAL -> "Schedule incomplete";
     };
 
     // update the window title
@@ -273,6 +281,15 @@ public class MainWindow extends Scene
     if ( plan.getFilename() != null && !plan.getFilename().isEmpty() )
       title = plan.getFilename() + ( m_context.isClean() ? "" : "*" ) + " " + title;
     stage.setTitle( title );
+  }
+
+  /********************************* refreshScheduleExceptionsLink ******************************/
+  private void refreshScheduleExceptionsLink()
+  {
+    // offer details for a rejected request even when an earlier schedule is complete
+    var plan = m_context.getPlan();
+    m_exceptionsLink.setVisible(
+        plan.getSchedulePreflightFailure() != null || plan.getScheduleOutcome() == ScheduleOutcome.PARTIAL );
   }
 
   /**************************************** confirmExit ******************************************/

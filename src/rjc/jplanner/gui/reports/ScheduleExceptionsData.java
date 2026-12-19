@@ -39,7 +39,7 @@ final class ScheduleExceptionsData extends TableData
   // exception categories available in the filter picker
   enum Filter
   {
-    ALL( "All exceptions" ), DATES( "Date failures" ), DEADLINE( "Deadline exceeded" ), ZERO_WORK( "Zero work" );
+    ALL( "All exceptions" ), DATES( "Date failures" ), DEADLINE( "Missed deadlines" ), ZERO_WORK( "No work scheduled" );
 
     private final String m_label; // text displayed in the filter picker
 
@@ -95,6 +95,8 @@ final class ScheduleExceptionsData extends TableData
     var tasks = m_plan.getTasks();
     var hierarchy = tasks.buildHierarchy();
     var warnings = new ArrayList<ExceptionRow>();
+    boolean outOfDate = m_plan.isScheduleOutOfDate();
+    String format = m_plan.getDateTimeFormat();
     for ( int number = 0; number < tasks.size(); number++ )
     {
       var task = tasks.get( number );
@@ -124,11 +126,15 @@ final class ScheduleExceptionsData extends TableData
       }
 
       if ( taskWarnings.contains( TaskWarning.DEADLINE_EXCEEDED ) )
-        warnings.add( new ExceptionRow( details, Filter.DEADLINE, "Deadline exceeded",
-            "Scheduled finish exceeded the deadline at the time of scheduling." ) );
+      {
+        String reason = TaskWarning.DEADLINE_EXCEEDED.describe( task, outOfDate, format, false );
+        if ( outOfDate )
+          reason += "\nRun Schedule (F9) to check the current deadline.";
+        warnings.add( new ExceptionRow( details, Filter.DEADLINE, "Deadline missed", reason ) );
+      }
       if ( taskWarnings.contains( TaskWarning.ZERO_WORK ) )
-        warnings.add( new ExceptionRow( details, Filter.ZERO_WORK, "Zero work",
-            "No work was achieved during the scheduled span." ) );
+        warnings.add( new ExceptionRow( details, Filter.ZERO_WORK, "No work",
+            TaskWarning.ZERO_WORK.describe( task, outOfDate, format ) ) );
     }
     m_exceptions.addAll( warnings );
   }
@@ -188,10 +194,10 @@ final class ScheduleExceptionsData extends TableData
     {
       case 0 -> row.task().label();
       case 1 -> row.type();
-      case 2 -> row.reason();
+      case 2 -> TaskTiming.statusSummary( row.reason() );
       case 3 -> row.task().start();
       case 4 -> row.task().finish();
-      case 5 -> row.task().deadline();
+      case 5 -> row.category() == Filter.DEADLINE && m_plan.isScheduleOutOfDate() ? null : row.task().deadline();
       default -> throw new IllegalArgumentException( "Unrecognised exception column " + dataColumn );
     };
   }

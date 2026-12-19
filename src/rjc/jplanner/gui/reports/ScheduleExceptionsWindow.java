@@ -93,7 +93,7 @@ public final class ScheduleExceptionsWindow extends Stage
     reasonLabel.setLabelFor( m_reason );
     m_reason.setEditable( false );
     m_reason.setWrapText( true );
-    m_reason.setPrefRowCount( 3 );
+    m_reason.setPrefRowCount( 5 );
     m_reason.setPromptText( "Select an exception to see the full reason." );
     var details = new VBox( 4, reasonLabel, m_reason );
     details.setPadding( new Insets( 8 ) );
@@ -166,7 +166,7 @@ public final class ScheduleExceptionsWindow extends Stage
     m_preflight.setVisible( reason != null );
     String retained = m_plan.getScheduleOutcome() == ScheduleOutcome.NONE ? ""
         : "\nShowing results from the previous run.";
-    m_preflight.setText( reason == null ? "" : "Latest scheduling request rejected — " + reason + retained );
+    m_preflight.setText( reason == null ? "" : "Scheduling could not start. " + reason + retained );
   }
 
   /***************************************** applyFilters ****************************************/
@@ -176,7 +176,9 @@ public final class ScheduleExceptionsWindow extends Stage
     ReportTable.clearSelection( m_table );
     m_data.applyFilter( m_filter.getValue(), m_summaries.isSelected(), m_search.getText() );
     m_empty.setVisible( m_data.getRowCount() == 0 && m_plan.getScheduleOutcome() != ScheduleOutcome.NONE );
-    m_empty.setText( m_data.hasExceptions() ? "No exceptions match the filters" : "No schedule exceptions" );
+    String empty = m_plan.getScheduleOutcome() == ScheduleOutcome.PARTIAL ? "No task-level exceptions recorded."
+        : "No schedule exceptions";
+    m_empty.setText( m_data.hasExceptions() ? "No exceptions match the filters" : empty );
     updateReason();
   }
 

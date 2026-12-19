@@ -30,6 +30,7 @@ import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.schedule.Schedule;
+import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.undo.UndoStack;
 
@@ -58,9 +59,17 @@ public class EditMenu extends Menu
     getItems().add( redo() );
     getItems().add( new SeparatorMenuItem() );
     getItems().add( schedule() );
+    var clearScheduleItem = new MenuItem( "Clear Schedule" );
+    clearScheduleItem.setDisable( true );
+    clearScheduleItem.setOnAction( event ->
+    {
+      clearSchedule();
+      clearScheduleItem.setDisable( true );
+    } );
+    getItems().add( clearScheduleItem );
     getItems().add( findReplace() );
 
-    // just before menu is show update the undo/redo menu items
+    // refresh command availability when the Edit menu opens
     setOnShowing( event ->
     {
       // check if possible to undo
@@ -72,6 +81,8 @@ public class EditMenu extends Menu
       boolean redo = m_undostack.getIndex() < m_undostack.getSize();
       m_editRedo.setText( "Redo " + ( redo ? m_undostack.getRedoText() : "" ) );
       m_editRedo.setDisable( !redo );
+
+      clearScheduleItem.setDisable( !m_context.getPlan().hasCalculatedResults() );
     } );
   }
 
@@ -127,6 +138,20 @@ public class EditMenu extends Menu
     return editSchedule;
   }
 
+  /**************************************** clearSchedule ****************************************/
+  private void clearSchedule()
+  {
+    // discard retained results after committing edits, which can already have cleared them
+    m_context.getGui().finishEditing();
+    Plan plan = m_context.getPlan();
+    if ( !plan.hasCalculatedResults() )
+      return;
+
+    plan.resetCalculatedResults();
+    m_context.refreshScheduleResults();
+    m_context.getStatus().update( Level.INFO, "Schedule cleared" );
+  }
+
   /**************************************** applySchedule ****************************************/
   private void applySchedule()
   {
@@ -140,11 +165,14 @@ public class EditMenu extends Menu
     }
     catch ( RuntimeException failure )
     {
+      String rejection = plan.getSchedulePreflightFailure();
       if ( plan.getScheduleRevision() != revision )
         m_context.refreshScheduleResults();
       else
         m_context.getGui().refreshSchedulePreflightFailure();
-      m_context.getStatus().update( Level.ERROR, "Scheduling failed: " + failure.getMessage() );
+      String message = rejection == null ? TaskTiming.statusSummary( plan.getScheduleReason() )
+          : "Scheduling could not start. " + TaskTiming.statusSummary( rejection );
+      m_context.getStatus().update( Level.ERROR, message );
       return;
     }
 
@@ -152,6 +180,6 @@ public class EditMenu extends Menu
     if ( plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE )
       m_context.getStatus().update( Level.INFO, "Schedule complete" );
     else
-      m_context.getStatus().update( Level.WARNING, "Schedule partial: " + plan.getScheduleReason() );
+      m_context.getStatus().update( Level.WARNING, "Schedule incomplete." );
   }
 }

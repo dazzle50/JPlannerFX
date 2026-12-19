@@ -18,6 +18,7 @@
 
 package rjc.jplanner.plan.tasks;
 
+import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 
@@ -170,14 +171,27 @@ public class Task
   /**************************************** getWarnings ******************************************/
   public Set<TaskWarning> getWarnings()
   {
-    return m_warnings;
+    // hide a retained zero-work warning after its assignment has been removed
+    return applicableWarnings( m_warnings );
   }
 
   /**************************************** setWarnings ******************************************/
   public void setWarnings( Set<TaskWarning> warnings )
   {
-    // retain an immutable snapshot, independent of the caller's collection
-    m_warnings = Set.copyOf( warnings );
+    // retain an immutable snapshot and discard zero-work warnings saved without an assignment
+    m_warnings = applicableWarnings( Set.copyOf( warnings ) );
+  }
+
+  /************************************* applicableWarnings **************************************/
+  private Set<TaskWarning> applicableWarnings( Set<TaskWarning> warnings )
+  {
+    // keep other warnings when a task has no assigned resources
+    if ( m_resources != null || !warnings.contains( TaskWarning.ZERO_WORK ) )
+      return warnings;
+
+    var applicable = EnumSet.copyOf( warnings );
+    applicable.remove( TaskWarning.ZERO_WORK );
+    return Set.copyOf( applicable );
   }
 
   /************************************ resetCalculatedResults ***********************************/

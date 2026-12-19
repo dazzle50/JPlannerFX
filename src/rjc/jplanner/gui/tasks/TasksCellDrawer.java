@@ -151,10 +151,10 @@ final class TasksCellDrawer extends CellDrawer
       return null;
     var timing = task.getTiming();
     if ( dataColumn == FIELD.Start.ordinal() )
-      return timing.getStartStatus();
+      return TaskTiming.statusSummary( timing.getStartStatus() );
     if ( dataColumn == FIELD.End.ordinal() )
     {
-      String status = timing.getEndStatus();
+      String status = TaskTiming.statusSummary( timing.getEndStatus() );
       if ( !( data.getUserData() instanceof PlanContext context ) )
         return status;
 
@@ -184,13 +184,17 @@ final class TasksCellDrawer extends CellDrawer
       return duration == null ? null : "Calculated duration: " + duration;
     }
 
+    TaskWarning warning = dataColumn == FIELD.Deadline.ordinal() ? TaskWarning.DEADLINE_EXCEEDED
+        : TaskWarning.ZERO_WORK;
+    if ( task.getWarnings().contains( warning ) && data.getUserData() instanceof PlanContext context )
+    {
+      var plan = context.getPlan();
+      return warning.describe( task, plan.isScheduleOutOfDate(), plan.getDateTimeFormat() );
+    }
+
     var values = task.getCalculatedValues();
     if ( dataColumn == FIELD.Work.ordinal() && values.getWorkDays() != null )
-      return "Achieved work: " + formatQuantity( values.getWorkDays(), Unit.DAYS )
-          + ( task.getWarnings().contains( TaskWarning.ZERO_WORK ) ? "\nNo work was achieved during the scheduled span."
-              : "" );
-    if ( dataColumn == FIELD.Deadline.ordinal() && task.getWarnings().contains( TaskWarning.DEADLINE_EXCEEDED ) )
-      return "Scheduled finish exceeds the deadline.";
+      return "Achieved work: " + formatQuantity( values.getWorkDays(), Unit.DAYS );
     return null;
   }
 
@@ -205,7 +209,8 @@ final class TasksCellDrawer extends CellDrawer
       return null;
 
     var timing = task.getTiming();
-    return dataColumn == FIELD.Start.ordinal() ? timing.getStartStatus() : timing.getEndStatus();
+    String status = dataColumn == FIELD.Start.ordinal() ? timing.getStartStatus() : timing.getEndStatus();
+    return TaskTiming.statusSummary( status );
   }
 
   /*************************************** getCollapseBox ****************************************/

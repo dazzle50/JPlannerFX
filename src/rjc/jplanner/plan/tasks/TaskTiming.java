@@ -84,6 +84,14 @@ public final class TaskTiming
     return m_endStatus;
   }
 
+  /**************************************** statusSummary ****************************************/
+  public static String statusSummary( String status )
+  {
+    // keep subsequent lines available for Schedule Exceptions
+    int lineBreak = status == null ? -1 : status.indexOf( '\n' );
+    return lineBreak < 0 ? status : status.substring( 0, lineBreak );
+  }
+
   /*************************************** getRoundedEnd *****************************************/
   public DateTime getRoundedEnd()
   {

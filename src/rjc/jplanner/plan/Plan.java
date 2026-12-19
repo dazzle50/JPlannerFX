@@ -199,6 +199,32 @@ public class Plan
     return m_hasAllocationResults;
   }
 
+  /************************************ hasCalculatedResults *************************************/
+  public boolean hasCalculatedResults()
+  {
+    // older files can supply derived dates without a saved scheduling outcome
+    if ( m_scheduleOutcome != ScheduleOutcome.NONE || m_hasAllocationResults )
+      return true;
+    if ( tasks.isEmpty() )
+      return false;
+
+    var hierarchy = tasks.buildHierarchy();
+    for ( int row = 0; row < tasks.size(); row++ )
+      if ( hasCalculatedDates( tasks.get( row ), row == 0 || hierarchy.hasChildren( row ) ) )
+        return true;
+    return false;
+  }
+
+  /************************************** hasCalculatedDates *************************************/
+  private static boolean hasCalculatedDates( Task task, boolean summary )
+  {
+    // dates on summary rows are derived regardless of the stored task type
+    var timing = task.getTiming();
+    return timing.getRoundedEnd() != null
+        || timing.getStart() != null && ( summary || !task.getTaskType().hasFixedStart() )
+        || timing.getEnd() != null && ( summary || !task.getTaskType().hasFixedEnd() );
+  }
+
   /************************************* clearAllocationResults **********************************/
   public void clearAllocationResults()
   {
@@ -325,15 +351,22 @@ public class Plan
     // clear the retained schedule and calculated task fields while preserving fixed inputs
 
     // resolve derived summary roles once before changing any task or retained allocation state
+    boolean cleared = m_scheduleOutcome != ScheduleOutcome.NONE || m_hasAllocationResults;
     if ( !tasks.isEmpty() )
     {
       var hierarchy = tasks.buildHierarchy();
       for ( int index = 0; index < tasks.size(); index++ )
-        tasks.get( index ).resetCalculatedResults( index == 0 || hierarchy.hasChildren( index ) );
+      {
+        Task task = tasks.get( index );
+        boolean summary = index == 0 || hierarchy.hasChildren( index );
+        if ( !cleared )
+          cleared = hasCalculatedDates( task, summary );
+        task.resetCalculatedResults( summary );
+      }
     }
 
-    // release the active attempt without changing input ownership or retaining an earlier result
-    if ( m_scheduleOutcome != ScheduleOutcome.NONE || m_hasAllocationResults )
+    // clearing dates imported from an older file is also an unsaved result change
+    if ( cleared )
       m_scheduleRevision++;
     clearAllocationResults();
     m_scheduleOutcome = ScheduleOutcome.NONE;

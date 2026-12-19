@@ -286,11 +286,11 @@ public final class ResourceAvailabilityWindow extends Stage
     if ( status == null )
       try
       {
-        Date from = m_from.getText().isBlank() ? null : Date.parse( m_from.getText().strip() );
-        Date through = m_through.getText().isBlank() ? null : Date.parse( m_through.getText().strip() );
+        Date from = readFilterDate( m_from, "From" );
+        Date through = readFilterDate( m_through, "Through" );
         BigDecimal spare = minimumSpare().stripTrailingZeros();
         if ( !m_workingTime.isValueValid() )
-          throw new IllegalArgumentException( "Enter a valid minimum working time" );
+          throw new IllegalArgumentException( "Enter minimum working time in seconds, minutes, or hours." );
 
         Resource selected = m_resource.selectedResource();
         var workingTime = m_workingTime.getTimeSpan();
@@ -310,7 +310,7 @@ public final class ResourceAvailabilityWindow extends Stage
       }
       catch ( DateTimeException | ArithmeticException invalidDate )
       {
-        status = "Enter valid From and Through dates";
+        status = "Enter valid From and Through dates.";
       }
       catch ( IllegalArgumentException invalidFilter )
       {
@@ -330,14 +330,32 @@ public final class ResourceAvailabilityWindow extends Stage
   {
     // base spare capacity on a complete, current schedule with trustworthy allocation information
     if ( m_plan.getScheduleOutcome() == ScheduleOutcome.NONE )
-      return "Run Schedule (F9) to calculate availability";
+      return "Run Schedule (F9) to see availability.";
     if ( m_plan.isScheduleOutOfDate() )
-      return "Schedule out of date. Run Schedule (F9) to refresh availability.";
+      return "Schedule out of date. Run Schedule (F9).";
     if ( m_plan.getScheduleOutcome() != ScheduleOutcome.COMPLETE )
-      return "Schedule partial. A complete schedule is needed to calculate availability.";
+      return "Schedule incomplete. See Schedule Exceptions.";
     if ( !ResourceAvailability.hasKnownNamedOccupancy( m_plan ) )
-      return "Run Schedule (F9) to calculate allocations for this saved plan.";
+      return "Saved schedule has no resource results. Run Schedule (F9).";
     return null;
+  }
+
+  /**************************************** readFilterDate ***************************************/
+  private static Date readFilterDate( OptionalDateField field, String label )
+  {
+    // keep blank dates unbounded and identify the field when parsing fails
+    String text = field.getText().strip();
+    if ( text.isEmpty() )
+      return null;
+
+    try
+    {
+      return Date.parse( text );
+    }
+    catch ( DateTimeException | ArithmeticException | IllegalArgumentException failure )
+    {
+      throw new IllegalArgumentException( "Enter a valid " + label + " date.", failure );
+    }
   }
 
   /***************************************** minimumSpare ****************************************/
@@ -348,7 +366,7 @@ public final class ResourceAvailabilityWindow extends Stage
     if ( text.isEmpty() )
       return BigDecimal.ZERO;
     if ( !text.matches( "(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)" ) )
-      throw new IllegalArgumentException( "Enter a non-negative minimum spare quantity" );
+      throw new IllegalArgumentException( "Enter zero or a positive number for Minimum spare quantity." );
     return new BigDecimal( text );
   }
 

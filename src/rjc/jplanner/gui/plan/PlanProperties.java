@@ -47,6 +47,7 @@ import rjc.jplanner.gui.TimeSpanField;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.calendars.Calendar;
+import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.table.control.DateTimeField;
 import rjc.table.control.ExpandingField;
 import rjc.table.control.IObservableStatus;
@@ -87,8 +88,8 @@ public class PlanProperties extends ScrollPane
   private final ExpandingField       m_schedule            = new ExpandingField();
   private final Tooltip              m_scheduleHelp        = propertyHelp( "" );
   private final ChooseCalendar       m_defaultCalendar;
-  private final Button               m_setupCalendar       = new Button();                                                                       // opens the first tab needed to
-                                                                                                                                                 // create a calendar
+  private final Button               m_setupCalendar       = new Button();                                                         // opens the first tab needed to
+                                                                                                                                   // create a calendar
   private final TimeSpanField        m_defaultEndRounding  = new TimeSpanField();
   private final ExpandingField       m_dateTimeFormat      = new ExpandingField();
   private final ExpandingField       m_dateFormat          = new ExpandingField();
@@ -106,9 +107,9 @@ public class PlanProperties extends ScrollPane
   private static final String        SCHEDULE_HELP         = """
       ▶ Not scheduled – No schedule result is available.
       ▶ Complete – The last run completed using the current scheduling inputs.
-      ▶ Partial – The last run kept the results it could validate. The reason shown above explains what prevented completion.
+      ▶ Incomplete – The last run kept the results it could validate.
       ▶ Out of date Complete – The last run completed, then a scheduling input changed. The previous results are still displayed.
-      ▶ Out of date Partial – The last run was partial, then a scheduling input changed. The previous results and reason are still displayed.""";
+      ▶ Out of date Incomplete – A scheduling input changed after an incomplete run. The previous results and reason are shown.""";
 
   private static final String        DATE_FORMAT_HELP      = """
       Symbol\tMeaning\t\t\t\t\tPresentation\tExamples
@@ -588,7 +589,7 @@ public class PlanProperties extends ScrollPane
     {
       case NONE -> "Not scheduled";
       case COMPLETE -> "Complete";
-      case PARTIAL -> "Partial: " + m_plan.getScheduleReason();
+      case PARTIAL -> "Incomplete: " + TaskTiming.statusSummary( m_plan.getScheduleReason() );
     };
     String currentSchedule = m_plan.isScheduleOutOfDate() ? "Out of date · " + schedule : schedule;
     m_schedule.setText( currentSchedule );

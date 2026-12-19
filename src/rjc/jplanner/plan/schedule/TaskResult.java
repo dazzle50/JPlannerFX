@@ -131,10 +131,10 @@ public record TaskResult( TaskTiming timing, TaskCalculatedValues values, Set<Ta
 
   /*************************************** calculateWarnings *************************************/
   static Set<TaskWarning> calculateWarnings( DateTime start, DateTime normalFinish, DateTime finish, DateTime deadline,
-      Double workMillis )
+      Double assignedWorkMillis )
   {
-    // report zero work and missed deadlines for the known date bounds
-    boolean zeroWork = workMillis != null && workMillis == 0.0 && start != null && normalFinish != null
+    // report zero measured work on assigned tasks and missed deadlines for the known date bounds
+    boolean zeroWork = assignedWorkMillis != null && assignedWorkMillis == 0.0 && start != null && normalFinish != null
         && normalFinish.toSerialMilliseconds() > start.toSerialMilliseconds();
     boolean deadlineExceeded = finish != null && deadline != null
         && finish.toSerialMilliseconds() > deadline.toSerialMilliseconds();

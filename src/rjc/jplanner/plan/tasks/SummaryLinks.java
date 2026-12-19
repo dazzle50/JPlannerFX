@@ -25,8 +25,12 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.function.IntFunction;
+
+import rjc.jplanner.plan.PlanValidationFailure.InvalidInput;
+import rjc.jplanner.plan.PlanValidationFailure.InvalidStructure;
 
 /*************************************************************************************************/
 /************************ Captured summary links and projected dependency order ******************/
@@ -54,11 +58,14 @@ public final class SummaryLinks
     }
   }
 
-  private final Map<Integer, List<Task>> m_leaves = new LinkedHashMap<>(); // descendant leaves for linked rows
-  private final List<Link>               m_links;                          // summary links in projected graph order
-  private final long                     m_graphWork;                      // edges and endpoint memberships checked during preflight
-  private final TaskHierarchy            m_hierarchy;                      // captured outline
-  private final List<Task>               m_tasks;                          // original row identities for the synchronous run
+  private static final String            GRAPH_LIMIT = "There are too many links to check across tasks and summaries. "
+      + "Reduce links or simplify the outline.";                                                                       // preflight graph size error
+
+  private final Map<Integer, List<Task>> m_leaves    = new LinkedHashMap<>();                                          // descendant leaves for linked rows
+  private final List<Link>               m_links;                                                                      // summary links in projected graph order
+  private final long                     m_graphWork;                                                                  // edges and endpoint memberships checked
+  private final TaskHierarchy            m_hierarchy;                                                                  // captured outline
+  private final List<Task>               m_tasks;                                                                      // original row identities for the run
 
   /***************************************** constructor *****************************************/
   public SummaryLinks( Tasks tasks, TaskHierarchy hierarchy, long edgeLimit )
@@ -81,7 +88,7 @@ public final class SummaryLinks
       {
         Task task = tasks.get( row );
         if ( rows.put( task, row ) != null )
-          throw new IllegalStateException( "Task object is repeated at row " + row );
+          throw new InvalidStructure( "Task " + row + " is repeated. Remove the duplicate row." );
       }
 
     var links = new ArrayList<Link>();
@@ -98,17 +105,19 @@ public final class SummaryLinks
         Dependency dependency = predecessors.get( index );
         Integer source = dependency == null ? null : rows.get( dependency.task );
         if ( source == null )
-          throw new IllegalStateException( "Invalid predecessor for task " + target );
+          throw new InvalidStructure( "Task " + target + " links to a blank or missing task." );
         hierarchy.checkDependencyEndpoints( source, target );
         if ( !hierarchy.hasChildren( source ) && !hierarchy.hasChildren( target ) )
           continue;
-        if ( dependency.type == null || dependency.lagUnit == null )
-          throw new IllegalArgumentException( "Invalid summary dependency for task " + target );
+        if ( dependency.type == null )
+          throw new InvalidInput( "Task " + target + ": Choose a link type in Predecessors." );
+        if ( dependency.lagUnit == null )
+          throw new InvalidInput( "Task " + target + ": Choose a time unit for the link offset." );
         hasSummaryLinks = true;
         if ( capture )
         {
           if ( links.size() >= edgeLimit )
-            throw new IllegalArgumentException( "Summary link graph exceeds the scheduling workload limit" );
+            throw new InvalidInput( GRAPH_LIMIT );
           links.add( new Link( source, target, dependency ) );
         }
       }
@@ -156,7 +165,7 @@ public final class SummaryLinks
       for ( int index = 0; index < predecessors.size(); index++ )
       {
         if ( ++edges > edgeLimit )
-          throw new IllegalArgumentException( "Summary link graph exceeds the scheduling workload limit" );
+          throw new InvalidInput( GRAPH_LIMIT );
         int source = rows.get( predecessors.get( index ).task );
         outputs.get( source ).connect( inputs.get( row ) );
       }
@@ -179,7 +188,7 @@ public final class SummaryLinks
           ready.addLast( successor );
     }
     if ( processed != nodes.size() )
-      throw new IllegalStateException( "Circular task dependency through summary links" );
+      throw new InvalidStructure( dependencyLoop( nodes, inputs, outputs ) );
 
     if ( !capture )
     {
@@ -199,9 +208,52 @@ public final class SummaryLinks
     }
     for ( List<Task> leaves : m_leaves.values() )
       if ( ( edges += leaves.size() ) > edgeLimit )
-        throw new IllegalArgumentException( "Summary link graph exceeds the scheduling workload limit" );
+        throw new InvalidInput( GRAPH_LIMIT );
     m_links = List.copyOf( links );
     m_graphWork = edges;
+  }
+
+  /**************************************** dependencyLoop **************************************/
+  private static String dependencyLoop( List<Node> nodes, Map<Integer, Node> inputs, Map<Integer, Node> outputs )
+  {
+    // follow one unprocessed predecessor per node to find an actual loop in the projected graph
+    var predecessors = new IdentityHashMap<Node, Node>();
+    for ( Node node : nodes )
+      if ( node.m_incoming > 0 )
+        for ( Node successor : node.m_next )
+          if ( successor.m_incoming > 0 )
+            predecessors.putIfAbsent( successor, node );
+
+    Node current = nodes.stream().filter( node -> node.m_incoming > 0 ).findFirst().orElseThrow();
+    var positions = new IdentityHashMap<Node, Integer>();
+    while ( !positions.containsKey( current ) )
+    {
+      positions.put( current, positions.size() );
+      current = predecessors.get( current );
+    }
+
+    // report each row at most once, even when both of its projected nodes are in the loop
+    int first = positions.get( current );
+    int count = 0;
+    boolean includesSummary = false;
+    var rows = new StringJoiner( ", " );
+    for ( int row : inputs.keySet() )
+    {
+      Node input = inputs.get( row );
+      Node output = outputs.get( row );
+      if ( positions.getOrDefault( input, -1 ) >= first || positions.getOrDefault( output, -1 ) >= first )
+      {
+        includesSummary |= input != output;
+        if ( ++count <= 5 )
+          rows.add( Integer.toString( row ) );
+      }
+    }
+    if ( count == 1 && !includesSummary )
+      return "Task " + rows + " forms a dependency loop with itself. Remove that link.";
+    if ( count > 5 )
+      rows.add( "and " + ( count - 5 ) + " more" );
+    return ( includesSummary ? "Summary links" : "Task links" ) + " form a dependency loop involving tasks " + rows
+        + ". Review their predecessor links.";
   }
 
   /****************************************** validate *******************************************/
@@ -257,6 +309,6 @@ public final class SummaryLinks
     // identify the original summary link in the same notation as the predecessor column
     var text = new StringBuilder();
     link.dependency().appendTo( text, link.source(), false );
-    return "Task " + link.target() + " summary link " + link.dependency().type + " " + text;
+    return "summary link " + text + " on task " + link.target();
   }
 }

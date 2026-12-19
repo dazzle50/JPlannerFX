@@ -81,7 +81,7 @@ final class ReportTable
     {
       case NONE -> "No schedule results";
       case COMPLETE -> "Schedule complete";
-      case PARTIAL -> "Schedule partial";
+      case PARTIAL -> "Schedule incomplete";
     };
     return plan.isScheduleOutOfDate() ? "Out of date · " + status : status;
   }

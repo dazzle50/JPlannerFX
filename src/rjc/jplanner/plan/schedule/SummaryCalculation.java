@@ -23,6 +23,8 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import rjc.jplanner.plan.PlanValidationFailure.InvalidInput;
+import rjc.jplanner.plan.PlanValidationFailure.InvalidStructure;
 import rjc.jplanner.plan.TimeSpan;
 import rjc.jplanner.plan.TimeSpan.Unit;
 import rjc.jplanner.plan.calendars.WorkingCalendar;
@@ -56,7 +58,7 @@ final class SummaryCalculation
         {
           Task task = tasks.get( row );
           if ( summaryRows.putIfAbsent( task, row ) != null )
-            throw new IllegalStateException( "Task object is repeated at row " + row );
+            throw new InvalidStructure( "Task " + row + " is repeated. Remove the duplicate row." );
           String label = row == 0 ? "Project" : "Summary task " + row;
           TimeSpan rounding = validateSummary( task, label );
           var deadline = (DateTime) task.getValue( Task.FIELD.Deadline.ordinal() );
@@ -101,7 +103,8 @@ final class SummaryCalculation
   void addLeaf( int row, TaskResult result, boolean workComplete, boolean hasAllocationRows )
   {
     // accumulate a staged leaf in its immediate parent
-    m_summaries.get( m_hierarchy.getParentIndex( row ) ).rollup().addChild( result, workComplete, hasAllocationRows );
+    m_summaries.get( m_hierarchy.getParentIndex( row ) ).rollup().addChild( row, result, workComplete,
+        hasAllocationRows );
   }
 
   /**************************************** appendResults ****************************************/
@@ -128,7 +131,7 @@ final class SummaryCalculation
       if ( row != 0 )
       {
         var parent = m_summaries.get( m_hierarchy.getParentIndex( row ) );
-        parent.rollup().addChild( result, !rollup.m_missingWork, rollup.m_hasAllocationRows );
+        parent.rollup().addChild( row, result, !rollup.m_missingWork, rollup.m_hasAllocationRows );
       }
     }
     return firstFailure;
@@ -139,13 +142,13 @@ final class SummaryCalculation
   {
     // validate the inputs shared by the project row and outline summaries
     if ( task.getValue( Task.FIELD.Resources.ordinal() ) != null )
-      throw new IllegalArgumentException( label + " resource assignments are not supported in scheduling" );
+      throw new InvalidInput( label + " has a resource assignment. Move it to an individual task or remove it." );
     var predecessors = task.getPredecessors();
     if ( label.equals( "Project" ) && predecessors != null && predecessors.size() > 0 )
-      throw new IllegalArgumentException( label + " predecessors are not supported in scheduling" );
+      throw new InvalidInput( "The project row can't be used in a dependency." );
     TimeSpan rounding = TimeSpan.parse( task.getValue( Task.FIELD.Rounding.ordinal() ) );
     if ( rounding != null && rounding.getQuantity() == 0 )
-      throw new IllegalArgumentException( label + " end rounding must be positive or absent" );
+      throw new InvalidInput( label + ": End rounding must be positive or blank." );
     return rounding;
   }
 
@@ -155,10 +158,12 @@ final class SummaryCalculation
       String finishIssue )
   {
     // derive the summary dates, calculated quantities and warnings from its validated child results
-    DateTime start = rollup.m_missingStart ? null : rollup.m_start;
-    DateTime normalFinish = rollup.m_missingFinish ? null : rollup.m_normalFinish;
-    String startStatus = rollup.m_missingStart ? label + " requires all task starts to be validated" : null;
-    String endStatus = rollup.m_missingFinish ? label + " requires all scheduled task finishes" : null;
+    DateTime start = rollup.m_missingStartRow != 0 ? null : rollup.m_start;
+    DateTime normalFinish = rollup.m_missingFinishRow != 0 ? null : rollup.m_normalFinish;
+    String startStatus = rollup.m_missingStartRow == 0 ? null
+        : "Waiting for task " + rollup.m_missingStartRow + " to start.";
+    String endStatus = rollup.m_missingFinishRow == 0 ? null
+        : "Waiting for task " + rollup.m_missingFinishRow + " to finish.";
     if ( emptyProject )
     {
       startStatus = "Project has no scheduled tasks";
@@ -176,12 +181,14 @@ final class SummaryCalculation
         else
         {
           rollup.m_horizonFailure = finishIssue == null;
-          endStatus = label + " rounded finish " + rounded + " is after calculation limit " + limit;
+          endStatus = label + ": End rounding pushes the finish past " + TaskDateCalculation.warningDate( limit )
+              + ". Use finer rounding or clear it.\nRounded finish: " + TaskDateCalculation.warningDate( rounded )
+              + ".";
         }
       }
       catch ( ArithmeticException failure )
       {
-        endStatus = label + " rounded finish exceeds the stored date range";
+        endStatus = TaskDateCalculation.roundingRangeReason( label, normalFinish );
       }
     }
 
@@ -217,8 +224,9 @@ final class SummaryCalculation
     var values = new TaskCalculatedValues( duration, duration == null ? null : Unit.DAYS,
         workAvailable ? rollup.m_work.getMillis() : null, workAvailable ? rollup.m_work.getDays() : null );
     var timing = new TaskTiming( start, normalFinish, startStatus, endStatus, finish );
-    return new TaskResult( timing, values, TaskResult.calculateWarnings( start, normalFinish, finish, deadline,
-        rollup.m_missingWork ? null : rollup.m_work.getMillis() ) );
+    // summary work is derived from children, which carry any zero-work warnings
+    return new TaskResult( timing, values,
+        TaskResult.calculateWarnings( start, normalFinish, finish, deadline, null ) );
   }
 
   // accumulated child results for one summary
@@ -226,28 +234,34 @@ final class SummaryCalculation
   {
     private DateTime        m_start;                  // earliest validated child start
     private DateTime        m_normalFinish;           // latest rounded child finish
-    private boolean         m_missingStart;           // a child start is unavailable or invalid
-    private boolean         m_missingFinish;          // a child has no rounded finish
+    private int             m_missingStartRow;        // first child with an unavailable start, or zero
+    private int             m_missingFinishRow;       // first child with an unavailable finish, or zero
     private boolean         m_missingWork;            // a child's work has not been fully measured
     private boolean         m_hasAllocationRows;      // at least one child contributed allocation rows
     private boolean         m_horizonFailure;         // the summary's own rounded finish exceeds the horizon
     private final WorkTotal m_work = new WorkTotal(); // sum of the available child work credits
 
     /****************************************** addChild *******************************************/
-    private void addChild( TaskResult child, boolean workComplete, boolean hasAllocationRows )
+    private void addChild( int row, TaskResult child, boolean workComplete, boolean hasAllocationRows )
     {
       // combine the child's validated boundaries and available work credits
       TaskTiming timing = child.timing();
       DateTime start = timing.getStart();
       if ( start == null || timing.getStartStatus() != null )
-        m_missingStart = true;
+      {
+        if ( m_missingStartRow == 0 )
+          m_missingStartRow = row;
+      }
       else if ( m_start == null || start.toSerialMilliseconds() < m_start.toSerialMilliseconds() )
         m_start = start;
 
       // parent rounding starts at the latest scheduled child finish
       DateTime finish = timing.getRoundedEnd();
       if ( finish == null )
-        m_missingFinish = true;
+      {
+        if ( m_missingFinishRow == 0 )
+          m_missingFinishRow = row;
+      }
       else if ( m_normalFinish == null || finish.toSerialMilliseconds() > m_normalFinish.toSerialMilliseconds() )
         m_normalFinish = finish;
 

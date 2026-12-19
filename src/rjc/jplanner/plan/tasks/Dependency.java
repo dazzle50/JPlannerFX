@@ -80,7 +80,7 @@ public class Dependency
   /****************************************** toString *******************************************/
   public String toString( Tasks tasks )
   {
-    // dependency display string shows task index, dependency type (if not FS) and lead/lag (if not 0)
+    // show the task index, omitting the type only for a zero-lag FS link
     StringBuilder sb = new StringBuilder();
     appendTo( sb, tasks.indexOf( task ), false );
     return sb.toString();
@@ -89,9 +89,9 @@ public class Dependency
   /******************************************* appendTo ******************************************/
   public void appendTo( StringBuilder sb, int row, boolean saved )
   {
-    // preserve the unit of an explicit zero lag in XML while keeping the editor display compact
+    // omit FS only for zero lag and preserve explicitly stored zero-lag units in XML
     sb.append( row );
-    if ( type != DependencyType.FS )
+    if ( type != DependencyType.FS || lag100ths != 0 )
       sb.append( type );
     if ( lag100ths != 0 || saved && lagUnit != TimeSpan.Unit.DAYS )
     {

@@ -22,6 +22,7 @@ import java.util.Objects;
 
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
+import rjc.jplanner.plan.PlanValidationFailure;
 import rjc.table.Utils;
 import rjc.table.data.types.DateTime;
 
@@ -87,10 +88,10 @@ public final class Schedule
     }
     catch ( RuntimeException failure )
     {
-      String reason = failure.getMessage();
-      if ( reason == null || reason.isBlank() )
-        reason = failure.getClass().getSimpleName();
-      plan.setSchedulePreflightFailure( reason );
+      // show validation details and keep unexpected exception text in the log
+      Utils.trace( "SCHEDULE could not start", failure );
+      String reason = failure instanceof PlanValidationFailure ? failure.getMessage() : null;
+      plan.setSchedulePreflightFailure( reason == null || reason.isBlank() ? "An unexpected error occurred." : reason );
       throw failure;
     }
 
@@ -119,7 +120,8 @@ public final class Schedule
   private static void abort( Plan plan, RuntimeException failure )
   {
     // clear results left by an unexpected failure and record whether cleanup succeeded
-    String reason = "Scheduling aborted: " + failure;
+    Utils.trace( "SCHEDULE stopped unexpectedly", failure );
+    String reason = "Scheduling stopped unexpectedly. Results were cleared.";
     boolean cleanupFailed = false;
     try
     {
@@ -131,7 +133,8 @@ public final class Schedule
         failure.addSuppressed( cleanup );
       cleanupFailed = true;
       plan.clearAllocationResults();
-      reason += "; cleanup failed and remaining results are untrusted";
+      Utils.trace( "SCHEDULE could not clear results", cleanup );
+      reason = "Scheduling stopped unexpectedly. Remaining results may be wrong.";
     }
     plan.setScheduleOutcome( ScheduleOutcome.PARTIAL, reason );
     if ( cleanupFailed )

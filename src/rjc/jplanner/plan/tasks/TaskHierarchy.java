@@ -21,6 +21,9 @@ package rjc.jplanner.plan.tasks;
 import java.util.Arrays;
 import java.util.List;
 
+import rjc.jplanner.plan.PlanValidationFailure.InvalidInput;
+import rjc.jplanner.plan.PlanValidationFailure.InvalidStructure;
+
 /*************************************************************************************************/
 /************************ Immutable snapshot of task outline relationships ************************/
 /*************************************************************************************************/
@@ -49,9 +52,9 @@ public final class TaskHierarchy
     // task 0 is the structural root even when its title is blank
     int size = tasks.size();
     if ( size == 0 || tasks.get( 0 ) == null )
-      throw new IllegalStateException( "Task 0 is required as the project root" );
+      throw new InvalidStructure( "The project row (Task 0) is missing." );
     if ( ( indents == null ? tasks.get( 0 ).getIndent() : indents[0] ) != 0 )
-      throw new IllegalStateException( "Task 0 must have indentation zero" );
+      throw new InvalidStructure( "Remove indentation from the project row (Task 0)." );
 
     m_parentIndices = new int[size];
     m_subtreeEnds = new int[size];
@@ -66,15 +69,16 @@ public final class TaskHierarchy
     {
       Task task = tasks.get( index );
       if ( task == null )
-        throw new IllegalStateException( "Task " + index + " is missing; blank rows require a task object" );
+        throw new InvalidStructure( "Task " + index + " is missing. Restore or remove the row." );
       if ( index == titleRow ? titleBlank : task.isBlank() )
         continue;
 
       // the active chain must contain a parent for the requested level, including after blank rows
       int indent = indents == null ? task.getIndent() : indents[index];
-      if ( indent < 0 || indent > depth )
-        throw new IllegalStateException(
-            "Task " + index + " has indentation " + indent + "; expected a level from 0 to " + depth );
+      if ( indent < 0 )
+        throw new InvalidStructure( "Task " + index + " has invalid indentation. Set it to the top level." );
+      if ( indent > depth )
+        throw new InvalidStructure( "Task " + index + " is indented too far. Outdent it or move it below its parent." );
 
       // close completed subtrees at the last nonblank task, excluding trailing blank rows
       while ( depth > indent )
@@ -116,10 +120,17 @@ public final class TaskHierarchy
   {
     // a summary and one of its descendants cannot be opposite endpoints of a link
     if ( source == 0 || target == 0 )
-      throw new IllegalArgumentException( "Summary links cannot involve the project root" );
+      throw new InvalidInput( "The project row can't be used in a dependency." );
     if ( ( hasChildren( source ) || hasChildren( target ) ) && source <= m_subtreeEnds[target]
         && target <= m_subtreeEnds[source] )
-      throw new IllegalArgumentException(
-          "Summary link from task " + source + " to task " + target + " has overlapping endpoints" );
+    {
+      if ( source == target )
+        throw new InvalidInput( "Summary task " + source + " links to itself. Remove that link." );
+
+      int summary = Math.min( source, target );
+      int child = Math.max( source, target );
+      throw new InvalidInput(
+          "Task " + child + " is inside summary task " + summary + ". Remove the link between them." );
+    }
   }
 }

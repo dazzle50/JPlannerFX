@@ -63,6 +63,13 @@ final class IntervalProgress
       m_remainingWork100 = targetWorkMillis * 100;
     }
 
+    /************************************** remainingWork100 *************************************/
+    long remainingWork100()
+    {
+      // expose the measured remainder for an unfinished-work warning
+      return m_remainingWork100;
+    }
+
     /************************************** findCompletion ****************************************/
     WorkBoundary findCompletion( long elapsedMillis, long rate100 )
     {
@@ -115,6 +122,13 @@ final class IntervalProgress
     {
       // start with work in the same units as the exact earning rate
       m_remaining = target;
+    }
+
+    /*************************************** remainingWork ****************************************/
+    ExactFraction remainingWork()
+    {
+      // expose the measured remainder without changing the work clock
+      return m_remaining;
     }
 
     /************************************** findCompletion ****************************************/
