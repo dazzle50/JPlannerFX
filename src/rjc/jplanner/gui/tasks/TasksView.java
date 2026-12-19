@@ -33,6 +33,7 @@ import rjc.jplanner.gui.editors.EditorResources;
 import rjc.jplanner.gui.editors.EditorTimeSpan;
 import rjc.jplanner.plan.tasks.Task.FIELD;
 import rjc.jplanner.plan.tasks.TaskType;
+import rjc.table.HashSetInt;
 import rjc.table.data.TableData;
 import rjc.table.data.types.DateInterval;
 import rjc.table.data.types.DateTime;
@@ -133,6 +134,15 @@ public class TasksView extends TableView
     getColumnsAxis().setNominalSize( FIELD.End.ordinal(), 140 );
     getColumnsAxis().setNominalSize( FIELD.Rounding.ordinal(), 70 );
     getColumnsAxis().setNominalSize( FIELD.Comment.ordinal(), 250 );
+
+    // hide the project summary by default so the task list starts at row 1
+    if ( getRowsAxis().getCount() > 0 )
+    {
+      var reserved = new HashSetInt();
+      reserved.add( 0 );
+      getRowsAxis().hide( reserved );
+    }
+
     // reset also runs during superclass construction, before task view components exist
     if ( m_rowVisibility != null )
       m_rowVisibility.reset();

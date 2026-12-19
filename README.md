@@ -11,8 +11,8 @@ JPlannerFX is an open-source desktop project planner built with JavaFX and JTabl
 ![Website release plan showing scheduled dates, linked task bars, milestones and a deadline marker](images/tasks-and-gantt.png)
 
 - Edit task durations, predecessors, deadlines and end rounding in the task table. Indent tasks into collapsible groups when organising a plan.
-- Explore the Gantt chart with zoom, **Fit all**, configurable time axes and shading for non-working days.
-- Undo and redo ordinary plan edits. Save and reopen XML plans, including complete or partial schedules and their out-of-date status.
+- Explore the Gantt chart with zoom, **Fit all**, configurable time axes and shading for non-working days. The right-click **Allocation height** option shows how resource use varies over time, with full height representing each task's peak allocation.
+- Undo and redo ordinary plan edits. Save and reopen XML plans, including complete or partial schedules and their out-of-date status. For repaired or recovered XML, **File → Recovery Report…** explains what changed. Save the recovered plan as a separate copy.
 
 ## Working calendars
 
@@ -25,17 +25,17 @@ Define day types with one or more working periods and a weight in equivalent wor
 1. Start a new plan with **File → New**. In **Plan**, check the **Default start** and **Default calendar**.
 2. In **Tasks & Gantt**, enter a task on row 1 called **Draft plan** with duration `4 H`. On row 2, enter **Review plan** with duration `2 H` and predecessor `1`. Keep both tasks at outline level zero, select **ASAP - duration**, and leave **Resources** blank.
 3. Choose **Edit → Schedule** or press **F9**. The second task starts at or after the first task's scheduled finish. Right-click the Gantt chart and choose **Fit all** to see both tasks.
-4. Check the main window title for schedule status. On the **Plan** tab, hover over **Schedule** for all five values and the full reason for a partial result. **Default start** and **Default calendar** also have hover help. Editing a duration leaves the existing dates visible and marks the result **Out of date** until you schedule again.
+4. Check the main window title for schedule status. On the **Plan** tab, hover over **Schedule** for details of an incomplete run. With **Edit → Automatic Scheduling** off (the default), editing a duration leaves the previous dates visible and marks the schedule **Out of date** until you run F9 again.
 
-The scheduler supports duration, fixed-work and **Fixed period** tasks with finish-to-start and start-to-start dependencies. All three can use individual resources and group tags. Overlapping tags share capacity and produce one allocation per physical resource for each task and interval. Links accept signed offsets in working seconds/minutes/hours, project equivalent days and elapsed weeks/months/years. When a lead depends on resource allocation, F9 searches independently for sets of tasks connected by dependencies or shared resources, within a common workload budget. A partial schedule retains verified dates and allocations and shows why affected tasks could not start or finish. In outlined plans, leaf tasks carry dependencies and assignments, and summary rows roll up dates and work from their children.
+The scheduler supports duration, fixed-work and **Fixed period** tasks with finish-to-start (FS), start-to-start (SS), finish-to-finish (FF) and start-to-finish (SF) dependencies. For example, predecessor `1FF` requires the task to finish at or after row 1 finishes. Summary rows can participate in dependencies and roll up dates and work from their children. Links accept signed offsets in working seconds/minutes/hours, project equivalent days and elapsed weeks/months/years. Some resource-dependent finish links have additional restrictions. An incomplete run can retain verified dates and allocations. See **Report → Schedule Exceptions** for details of incomplete or rejected runs.
 
-In **Resources**, `XX` requests up to one unit in total across the matching resources. Use `XX[n]` for a different unit cap, or `XX[all]` for all remaining capacity. `XX[p%]` requests a whole percentage of the matches' combined configured capacity, limited by what is available at the task's turn. `XX[100%]` allocates like `XX[all]`.
+In **Resources**, assign individual resources or use group tags. A bare tag `XX` requests up to one unit across the matches. Use `XX[1.25]` for a different cap, `XX[50%]` for a share of configured capacity or `XX[all]` for all remaining capacity. Overlapping tags share capacity without double-counting. Use **Report → Resource Task Allocations** to see where capacity was used and **Report → Resource Availability** to find spare working time.
 
-For **Fixed period** tasks, enter Start and End and optionally assign resources. F9 measures work within the entered interval. End rounding can extend the Gantt bar and keep allocated capacity occupied after work stops. Editing or undoing an assignment marks the retained result **Out of date** and keeps the previous Work in the task table until you schedule again.
+For **Fixed period** tasks, enter Start and End and optionally assign resources. Scheduling measures work within the entered interval. End rounding can extend the Gantt bar and keep allocated capacity occupied after work stops.
 
-Press **F9** to schedule the whole outline, including collapsed groups. Each summary uses its own finish rounding and deadline. Reparenting a task while all row roles stay the same keeps the previous schedule visible as **Out of date** until you run F9 again. Changing a row between a summary and a leaf discards the previous schedule.
+Press **F9** to schedule the whole outline, including collapsed groups. Each summary uses its own finish rounding and deadline. Turn on **Edit → Automatic Scheduling** to recalculate after changes to scheduling inputs. Use **Edit → Clear Schedule** to discard calculated dates and allocations while keeping your task inputs.
 
-For **ASAP - work** and **Start on - work**, enter a target in resource-seconds, resource-minutes or resource-hours. F9 calculates dates from the resources' available capacity and shows Duration in project-calendar equivalent days. Saved plans retain the target, measured work and allocations.
+For **ASAP - work** and **Start on - work**, enter a target in resource-seconds (`S`), resource-minutes (`M`), resource-hours (`H`), equivalent resource-days (`d`), or weeks (`w`), months (`m`) and years (`y`) based on the project calendar. Scheduling calculates dates from available resource capacity and shows Duration in project-calendar equivalent days. Saved plans retain the target, measured work and allocations.
 
 ## Getting started
 

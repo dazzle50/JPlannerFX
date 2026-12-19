@@ -27,6 +27,7 @@ import javafx.scene.input.KeyEvent;
 import rjc.jplanner.commands.CommandResourceInitials;
 import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.resources.Resource.FIELD;
+import rjc.table.HashSetInt;
 import rjc.table.data.TableData;
 import rjc.table.data.types.Date;
 import rjc.table.undo.IUndoCommand;
@@ -166,6 +167,14 @@ public class ResourcesView extends TableView
     getColumnsAxis().setNominalSize( FIELD.Available.ordinal(), 70 );
     getColumnsAxis().setNominalSize( FIELD.Cost.ordinal(), 70 );
     getColumnsAxis().setNominalSize( FIELD.Comment.ordinal(), 250 );
+
+    // hide the reserved Unassigned row by default, keeping the normal Unhide action available
+    if ( getRowsAxis().getCount() > 0 )
+    {
+      var reserved = new HashSetInt();
+      reserved.add( 0 );
+      getRowsAxis().hide( reserved );
+    }
   }
 
   /**************************************** getCellDrawer ****************************************/
@@ -179,6 +188,10 @@ public class ResourcesView extends TableView
       @Override
       protected String getText()
       {
+        // show unlimited availability for the reserved Unassigned row and format dates
+        if ( dataRow == 0 && dataColumn == FIELD.Available.ordinal() )
+          return "\u221E";
+
         if ( value instanceof Date date && view.getData().getUserData() instanceof PlanContext context )
           return date.format( context.getPlan().getDateFormat() );
 

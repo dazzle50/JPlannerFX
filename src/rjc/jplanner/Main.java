@@ -36,9 +36,9 @@ import rjc.table.Utils;
 
 public class Main extends Application
 {
-  public static final String VERSION = "v0.1.1 WIP";
+  public static final String VERSION = "v0.2.0";
 
-  private static Image       m_icon;                // icon for application
+  private static Image       m_icon;            // icon for application
 
   /******************************************** main *********************************************/
   public static void main( String[] args )
@@ -82,7 +82,7 @@ public class Main extends Application
     primaryStage.setWidth( 1000 );
     primaryStage.setHeight( 600 );
     primaryStage.show();
-    gui.loadDefaultPlan();
+    // gui.loadDefaultPlan();
   }
 
   /******************************************* getIcon *******************************************/

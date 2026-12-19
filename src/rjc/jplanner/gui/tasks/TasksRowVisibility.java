@@ -93,8 +93,14 @@ final class TasksRowVisibility
   /******************************************** reset ********************************************/
   void reset()
   {
+    // restore the default hidden state so the next refresh keeps task 0 hidden
     m_collapsedTasks.clear();
     m_manuallyHiddenTasks.clear();
+
+    var tasks = m_data.getTasks();
+    if ( !tasks.isEmpty() )
+      m_manuallyHiddenTasks.add( tasks.get( 0 ) );
+    updateVisibility();
   }
 
   /**************************************** isCollapsed ******************************************/
