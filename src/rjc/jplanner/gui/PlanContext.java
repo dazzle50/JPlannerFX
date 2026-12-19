@@ -18,16 +18,27 @@
 
 package rjc.jplanner.gui;
 
+import java.util.prefs.Preferences;
+
+import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
+import javafx.scene.control.TextInputControl;
 import rjc.jplanner.gui.calendars.CalendarsData;
 import rjc.jplanner.gui.days.DaysData;
 import rjc.jplanner.gui.resources.ResourcesData;
 import rjc.jplanner.gui.tasks.TasksData;
 import rjc.jplanner.plan.Plan;
+import rjc.jplanner.plan.Plan.ScheduleOutcome;
+import rjc.jplanner.plan.schedule.Schedule;
+import rjc.jplanner.plan.tasks.TaskTiming;
 import rjc.jplanner.storage.PlanLoadResult;
 import rjc.table.signal.ObservableStatus;
+import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.undo.UndoStack;
+import rjc.table.view.editor.AbstractCellEditor;
 
 /*************************************************************************************************/
 /************** Container for Plan, Status, UndoStack, and TableView data sources  ***************/
@@ -39,6 +50,19 @@ import rjc.table.undo.UndoStack;
  */
 public class PlanContext
 {
+  private static final String                         AUTOMATIC_SCHEDULING     = "automaticScheduling";         // application preference key
+
+  private final ReadOnlyBooleanWrapper                m_clearScheduleAvailable = new ReadOnlyBooleanWrapper();  // pending or retained schedule
+
+  // automatic scheduling state
+  private final Preferences                           m_preferences            = Preferences
+      .userNodeForPackage( PlanContext.class );                                                                 // application settings
+  private boolean                                     m_automaticScheduling    = m_preferences
+      .getBoolean( AUTOMATIC_SCHEDULING, false );                                                               // toggle state
+  private boolean                                     m_schedulePending;                                        // active plan has requested a run
+  private boolean                                     m_scheduleCallbackQueued;                                 // a JavaFX callback is already queued
+  private long                                        m_seenScheduleInputRevision;                              // scheduling inputs observed at the last edit boundary
+
   // context main components
   private Plan                                        m_plan;
   private final ObservableStatus                      m_status;
@@ -50,11 +74,11 @@ public class PlanContext
   private CalendarsData                               m_calendarData;
   private ResourcesData                               m_resourceData;
   private TasksData                                   m_taskData;
-  private long                                        m_savedScheduleRevision;                          // result revision captured by load or successful save
-  private long                                        m_shownScheduleRevision;                          // last result revision shown in the views
+  private long                                        m_savedScheduleRevision;                                  // result revision captured by load or successful save
+  private long                                        m_shownScheduleRevision;                                  // last result revision shown in the views
 
-  private final ReadOnlyObjectWrapper<PlanLoadResult> m_recoveryReport = new ReadOnlyObjectWrapper<>(); // active plan report
-  private boolean                                     m_needsRecoveredCopy;                             // first save of repaired data is pending
+  private final ReadOnlyObjectWrapper<PlanLoadResult> m_recoveryReport         = new ReadOnlyObjectWrapper<>(); // active plan report
+  private boolean                                     m_needsRecoveredCopy;                                     // first save of repaired data is pending
 
   /**************************************** constructor ******************************************/
   public PlanContext( MainWindow gui )
@@ -65,9 +89,19 @@ public class PlanContext
     m_undoStack.addListener( ( sender, message ) ->
     {
       if ( m_plan != null && m_plan.getScheduleRevision() != m_shownScheduleRevision )
-        refreshScheduleResults();
+      {
+        refreshTaskSchedule();
+        gui.refreshPlanDetails();
+      }
       else if ( m_plan != null )
         gui.refreshReportInputs();
+
+      if ( m_plan != null && m_seenScheduleInputRevision != m_plan.getScheduleInputRevision() )
+      {
+        m_seenScheduleInputRevision = m_plan.getScheduleInputRevision();
+        if ( m_automaticScheduling )
+          requestSchedule();
+      }
     } );
     m_gui = gui;
 
@@ -94,7 +128,10 @@ public class PlanContext
   private void replacePlan( Plan newPlan, PlanLoadResult result )
   {
     // rebuild TableView data sources using plan sub-collections
+    m_schedulePending = false;
     m_plan = newPlan;
+    refreshClearScheduleAvailability();
+    m_seenScheduleInputRevision = newPlan.getScheduleInputRevision();
     m_needsRecoveredCopy = result != null && result.changedSavedData();
     m_savedScheduleRevision = newPlan.getScheduleRevision();
     m_shownScheduleRevision = m_savedScheduleRevision;
@@ -146,13 +183,150 @@ public class PlanContext
     return m_recoveryReport.getReadOnlyProperty();
   }
 
+  /************************************ isAutomaticScheduling ************************************/
+  public boolean isAutomaticScheduling()
+  {
+    // report the setting to the Edit menu
+    return m_automaticScheduling;
+  }
+
+  /*********************************** setAutomaticScheduling ************************************/
+  public void setAutomaticScheduling( boolean enabled )
+  {
+    // persist the setting and apply it to the current plan
+    if ( m_automaticScheduling == enabled )
+      return;
+
+    m_automaticScheduling = enabled;
+    m_preferences.putBoolean( AUTOMATIC_SCHEDULING, enabled );
+    if ( !enabled )
+    {
+      m_schedulePending = false;
+      refreshClearScheduleAvailability();
+    }
+    else if ( m_plan.getScheduleOutcome() == ScheduleOutcome.NONE || m_plan.isScheduleOutOfDate() )
+      requestSchedule();
+  }
+
+  /*************************************** requestSchedule ***************************************/
+  private void requestSchedule()
+  {
+    // use one callback for all requests made before JavaFX services the queue
+    m_schedulePending = true;
+    refreshClearScheduleAvailability();
+    if ( m_scheduleCallbackQueued )
+      return;
+
+    m_scheduleCallbackQueued = true;
+    Platform.runLater( () ->
+    {
+      m_scheduleCallbackQueued = false;
+      applyPendingSchedule();
+    } );
+  }
+
+  /************************************ applyPendingSchedule *************************************/
+  void applyPendingSchedule()
+  {
+    // run only if a request still applies to the active plan
+    if ( m_schedulePending )
+      applySchedule( true );
+  }
+
+  /********************************* clearScheduleAvailableProperty *******************************/
+  public ReadOnlyBooleanProperty clearScheduleAvailableProperty()
+  {
+    // expose whether Clear Schedule can cancel a run or discard results
+    return m_clearScheduleAvailable.getReadOnlyProperty();
+  }
+
+  /********************************* refreshClearScheduleAvailability *****************************/
+  private void refreshClearScheduleAvailability()
+  {
+    // keep the menu usable while a queued run is waiting for JavaFX
+    m_clearScheduleAvailable.set( m_schedulePending || m_plan.hasCalculatedResults() );
+  }
+
+  /**************************************** clearSchedule ****************************************/
+  public void clearSchedule()
+  {
+    // cancel any run queued while committing edits before discarding the retained result
+    m_schedulePending = false;
+    if ( !m_plan.hasCalculatedResults() )
+    {
+      m_clearScheduleAvailable.set( false );
+      return;
+    }
+
+    m_plan.resetCalculatedResults();
+    refreshScheduleResults();
+    m_status.update( Level.INFO, "Schedule cleared" );
+  }
+
+  /**************************************** applySchedule ****************************************/
+  public void applySchedule()
+  {
+    // run the explicit Schedule command after the caller has committed the editor
+    applySchedule( false );
+  }
+
+  /**************************************** applySchedule ****************************************/
+  private void applySchedule( boolean automatic )
+  {
+    // consume any pending request and keep an active editor's validation status intact
+    m_schedulePending = false;
+    Plan plan = m_plan;
+    m_seenScheduleInputRevision = plan.getScheduleInputRevision();
+    var focus = m_gui.getFocusOwner();
+    boolean reportStatus = !automatic
+        || !( focus instanceof TextInputControl || AbstractCellEditor.isEditorNode( focus ) );
+    long revision = plan.getScheduleRevision();
+    try
+    {
+      Schedule.apply( plan );
+    }
+    catch ( RuntimeException failure )
+    {
+      String rejection = plan.getSchedulePreflightFailure();
+      if ( plan.getScheduleRevision() != revision )
+        refreshScheduleResults();
+      else
+      {
+        refreshClearScheduleAvailability();
+        m_gui.refreshSchedulePreflightFailure();
+      }
+      String message = rejection == null ? TaskTiming.statusSummary( plan.getScheduleReason() )
+          : "Scheduling could not start. " + TaskTiming.statusSummary( rejection );
+      if ( reportStatus )
+        m_status.update( Level.ERROR, message );
+      return;
+    }
+
+    refreshScheduleResults();
+    if ( !reportStatus )
+      return;
+
+    if ( plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE )
+      m_status.update( Level.INFO, "Schedule complete" );
+    else
+      m_status.update( Level.WARNING, "Schedule incomplete." );
+  }
+
   /************************************* refreshScheduleResults **********************************/
   public void refreshScheduleResults()
   {
-    // refresh schedule displays and record the revision now shown
+    // refresh calculated fields after a scheduling command
+    refreshTaskSchedule();
+    m_gui.refreshScheduleDetails();
+  }
+
+  /************************************** refreshTaskSchedule ************************************/
+  private void refreshTaskSchedule()
+  {
+    // refresh task results and record the revision shown in the views
     m_shownScheduleRevision = m_plan.getScheduleRevision();
     m_taskData.signalTableChanged();
-    m_gui.refreshPlanDetails();
+    refreshClearScheduleAvailability();
   }
 
   /******************************************* getters *******************************************/

@@ -252,8 +252,7 @@ public class Tasks extends ArrayList<Task>
           && ( task.getTaskType().hasFixedStart() || task.getTaskType().hasFixedEnd() ) )
         task.resetCalculatedResults( true );
     }
-    if ( !discard )
-      plan.markScheduleOutOfDate();
+    plan.scheduleInputsChanged();
   }
 
   /*************************************** proposedTitle *****************************************/
@@ -325,6 +324,8 @@ public class Tasks extends ArrayList<Task>
 
     task.setValue( Task.FIELD.Title.ordinal(), state.title(), true );
     task.setIndent( state.indent() );
+    if ( participationChanged )
+      plan.scheduleInputsChanged();
   }
 
   /************************************** proposedDeleteRows *************************************/
@@ -468,8 +469,8 @@ public class Tasks extends ArrayList<Task>
         for ( int row : state.m_dataRows )
           result.rows().get( row ).resetCalculatedResults( result.after().hasChildren( row ) );
     }
-    else if ( !state.m_removed.isEmpty() )
-      plan.markScheduleOutOfDate();
+    if ( !state.m_removed.isEmpty() )
+      plan.scheduleInputsChanged();
 
     clearChangedParentDates( result, state.m_dataRows, restore );
 
@@ -535,7 +536,8 @@ public class Tasks extends ArrayList<Task>
           }
           newValue = predecessors;
         }
-        else if ( field == Task.FIELD.Resources.ordinal() )
+        else if ( field == Task.FIELD.Resources.ordinal() && !( newValue instanceof TaskResources ) )
+          // validate new text, while history can restore assignments to currently unresolved tags
           newValue = TaskResources.parse( newValue.toString(), m_weakPlan.get().getResources() );
       }
       catch ( IllegalArgumentException | IllegalStateException exception )
@@ -548,14 +550,14 @@ public class Tasks extends ArrayList<Task>
     Task task = get( taskIndex );
     Plan plan = m_weakPlan.get();
     boolean blank = taskIndex != 0 && task.isBlank();
-    if ( !commit || plan.getScheduleOutcome() == Plan.ScheduleOutcome.NONE
-        || blank && field != Task.FIELD.Title.ordinal() )
+    if ( !commit || blank && field != Task.FIELD.Title.ordinal() )
       return task.setValue( field, newValue, commit );
 
-    // update freshness only for an accepted change to scheduling inputs
+    // record input changes even when there are no results to invalidate
+    boolean hasSchedule = plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE;
     Task.FIELD column = Task.FIELD.values()[field];
     boolean participationChanged = column == Task.FIELD.Title && taskIndex != 0 && blank != ( newValue == null );
-    if ( participationChanged )
+    if ( participationChanged && hasSchedule )
     {
       try
       {
@@ -574,15 +576,20 @@ public class Tasks extends ArrayList<Task>
       return problem;
     Object after = task.getValue( field );
     if ( column == Task.FIELD.Type && before != after )
-      plan.resetCalculatedResults();
+    {
+      if ( hasSchedule )
+        plan.resetCalculatedResults();
+      plan.scheduleInputsChanged();
+    }
     else if ( switch ( column )
     {
+      case Title -> taskIndex != 0 && blank != task.isBlank();
       case Duration, Start, End, Work, Rounding, Priority, Deadline -> !Objects.equals( before, after );
       case Predecessors -> !samePredecessors( (Predecessors) before, (Predecessors) after );
       case Resources -> !Objects.equals( Objects.toString( before, null ), Objects.toString( after, null ) );
       default -> false;
     } )
-      plan.markScheduleOutOfDate();
+      plan.scheduleInputsChanged();
     return null;
   }
 

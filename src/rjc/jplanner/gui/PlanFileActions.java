@@ -257,6 +257,8 @@ public final class PlanFileActions
     {
       if ( context.needsRecoveredCopy() && !confirmRecoveryDestination( context, destination ) )
         return false;
+      // include a queued calculation so its result does not dirty the plan immediately after saving
+      context.applyPendingSchedule();
       written = PlanFile.write( plan, destination, savedBy, savedWhen );
     }
     catch ( Exception exception )

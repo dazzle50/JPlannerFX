@@ -78,6 +78,13 @@ public class PlanTab extends Tab
       m_properties.updatePlan( null );
   }
 
+  /************************************ refreshScheduleDetails ***********************************/
+  public void refreshScheduleDetails()
+  {
+    // update the read-only schedule fields while plan edits are in progress
+    m_properties.refreshScheduleDetails();
+  }
+
   /**************************************** updateFromPlan ***************************************/
   public void updateFromPlan()
   {

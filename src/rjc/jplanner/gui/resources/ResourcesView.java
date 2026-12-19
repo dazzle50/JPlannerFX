@@ -18,15 +18,25 @@
 
 package rjc.jplanner.gui.resources;
 
+import java.util.ArrayList;
+import java.util.List;
+
+import javafx.scene.Node;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import rjc.jplanner.commands.CommandResourceInitials;
 import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.resources.Resource.FIELD;
 import rjc.table.data.TableData;
 import rjc.table.data.types.Date;
+import rjc.table.undo.IUndoCommand;
+import rjc.table.undo.commands.CommandSetValue;
 import rjc.table.view.Colours;
 import rjc.table.view.TableContextMenu;
 import rjc.table.view.TableContextMenu.TableMenuItems;
 import rjc.table.view.TableContextMenuBuilder;
 import rjc.table.view.TableView;
+import rjc.table.view.axis.TableAxis;
 import rjc.table.view.cell.CellDrawer;
 import rjc.table.view.editor.AbstractCellEditor;
 import rjc.table.view.editor.EditorChoose;
@@ -49,6 +59,7 @@ public class ResourcesView extends TableView
 
     // set table view properties
     TableContextMenu.disable( this, TableMenuItems.ROW_SORT, TableMenuItems.ROW_FILTER_TEXT );
+    addEventFilter( KeyEvent.KEY_PRESSED, this::checkDeleteKey );
 
     // customise append wording while retaining the library's actions and popup lifecycle
     TableContextMenu.setBuilder( this, new TableContextMenuBuilder()
@@ -58,6 +69,90 @@ public class ResourcesView extends TableView
       protected String getAppendRowLabel()
       {
         return "Add new resource";
+      }
+    } );
+  }
+
+  /**************************************** checkDeleteKey ***************************************/
+  private void checkDeleteKey( KeyEvent event )
+  {
+    // retain native text deletion inside an editor and handle table Delete as one undoable action
+    if ( event.getCode() != KeyCode.DELETE || event.isAltDown()
+        || event.getTarget() instanceof Node target && AbstractCellEditor.isEditorNode( target ) )
+      return;
+
+    event.consume();
+    getStatus().clear();
+    clearSelectedCells();
+  }
+
+  /*************************************** clearSelectedCells ************************************/
+  private void clearSelectedCells()
+  {
+    // use the visible selection and capture initials edits before they clear availability fields
+    var data = (ResourcesData) getData();
+    var edits = new ArrayList<IUndoCommand>();
+    var cell = getCellDrawer();
+    for ( int[] area : getSelection().getAreas() )
+    {
+      int firstColumn = Math.max( area[0], TableAxis.FIRSTCELL );
+      int firstRow = Math.max( area[1], TableAxis.FIRSTCELL );
+      int lastColumn = Math.min( area[2], data.getColumnCount() - 1 );
+      int lastRow = Math.min( area[3], data.getRowCount() - 1 );
+      if ( firstColumn > lastColumn || firstRow > lastRow )
+        continue;
+
+      var columns = getColumnsAxis().getAllVisible( firstColumn, lastColumn );
+      for ( int row : getRowsAxis().getAllVisible( firstRow, lastRow ) )
+        for ( int column : columns )
+        {
+          cell.setIndex( this, column, row );
+          if ( getCellEditor( cell ) != null && data.getValue( cell.dataColumn, cell.dataRow ) != null )
+          {
+            IUndoCommand edit = cell.dataColumn == FIELD.Initials.ordinal()
+                ? new CommandResourceInitials( data, cell.dataRow, null )
+                : new CommandSetValue( data, cell.dataColumn, cell.dataRow, null );
+            if ( edit.isValid() )
+              edits.add( edit );
+          }
+        }
+    }
+
+    addClearHistory( edits );
+  }
+
+  /*************************************** addClearHistory ***************************************/
+  private void addClearHistory( List<IUndoCommand> edits )
+  {
+    // group changes so undo restores them in reverse order and scheduling sees only the finished edit
+    getUndoStack().push( new IUndoCommand()
+    {
+      @Override
+      public void undo()
+      {
+        // restore each cell in the reverse order in which it was cleared
+        edits.reversed().forEach( IUndoCommand::undo );
+      }
+
+      @Override
+      public void redo()
+      {
+        // clear each cell in the original order
+        edits.forEach( IUndoCommand::redo );
+      }
+
+      @Override
+      public boolean isValid()
+      {
+        // leave history alone when the selection did not contain anything to clear
+        return !edits.isEmpty();
+      }
+
+      @Override
+      public String text()
+      {
+        // describe the grouped deletion
+        return "Deleted " + edits.size() + " cell" + ( edits.size() == 1 ? "" : "s" );
       }
     } );
   }
@@ -105,8 +200,17 @@ public class ResourcesView extends TableView
     switch ( FIELD.values()[cell.dataColumn] )
     {
       case Initials:
-        // allow any non-whitespace characters except square brackets and comma
-        var editor = new EditorText();
+        // keep the availability changes caused by activating or clearing initials in the same edit
+        int row = cell.dataRow;
+        EditorText editor = new EditorText()
+        {
+          @Override
+          protected boolean commit()
+          {
+            // record the whole initials change on the resource table's undo stack
+            return getUndoStack().push( new CommandResourceInitials( (ResourcesData) getData(), row, getValue() ) );
+          }
+        };
         editor.setAllowed( "^[^\\s\\[\\],]*$" );
         return editor;
 

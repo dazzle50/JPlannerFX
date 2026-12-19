@@ -48,6 +48,29 @@ public class Resource
     Initials, Name, Organisation, Group, Role, Alias, Start, End, Available, Cost, Calendar, Comment, MAX
   }
 
+  // scheduling inputs affected by activating or clearing a resource
+  public record InitialsInputs( String initials, Date start, Date end, int available100, Calendar calendar )
+  {
+  }
+
+  /*************************************** getInitialsInputs *************************************/
+  public InitialsInputs getInitialsInputs()
+  {
+    // capture availability exactly, including the distinction between entered and missing dates
+    return new InitialsInputs( m_initials, m_start, m_end, m_available100, m_calendar );
+  }
+
+  /************************************* restoreInitialsInputs ***********************************/
+  void restoreInitialsInputs( InitialsInputs inputs )
+  {
+    // restore saved fields together so date validation and activation defaults do not depend on replay order
+    m_initials = inputs.initials();
+    m_start = inputs.start();
+    m_end = inputs.end();
+    m_available100 = inputs.available100();
+    m_calendar = inputs.calendar();
+  }
+
   /**************************************** constructor ******************************************/
   public Resource()
   {

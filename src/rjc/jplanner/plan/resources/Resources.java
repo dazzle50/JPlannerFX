@@ -28,6 +28,7 @@ import java.util.Objects;
 import rjc.jplanner.Main;
 import rjc.jplanner.plan.Plan;
 import rjc.jplanner.plan.resources.Resource.FIELD;
+import rjc.jplanner.plan.resources.Resource.InitialsInputs;
 import rjc.table.Utils;
 
 /*************************************************************************************************/
@@ -222,10 +223,30 @@ public class Resources extends ArrayList<Resource>
     if ( field == INITIALS && before != null && resource.isBlank()
         && plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
       plan.resetCalculatedResults();
-    else if ( field != FIELD.Comment.ordinal() && field != FIELD.Cost.ordinal()
+    if ( field != FIELD.Comment.ordinal() && field != FIELD.Cost.ordinal()
         && ( clearsInputs || !Objects.equals( before, resource.getValue( field ) ) ) )
-      plan.markScheduleOutOfDate();
+      plan.scheduleInputsChanged();
     return null;
+  }
+
+  /************************************* restoreInitialsInputs ***********************************/
+  public void restoreInitialsInputs( int row, Resource resource, InitialsInputs inputs )
+  {
+    // replay on the original resource and update lookup and scheduling after restoring all inputs
+    if ( get( row ) != resource )
+      throw new IllegalStateException( "Resource initials history no longer matches the plan" );
+
+    if ( resource.getInitialsInputs().equals( inputs ) )
+      return;
+
+    boolean wasBlank = resource.isBlank();
+    resource.restoreInitialsInputs( inputs );
+    m_lookup.invalidate();
+
+    Plan plan = m_weakPlan.get();
+    if ( !wasBlank && resource.isBlank() && plan.getScheduleOutcome() != Plan.ScheduleOutcome.NONE )
+      plan.resetCalculatedResults();
+    plan.scheduleInputsChanged();
   }
 
   /****************************************** findClash ******************************************/

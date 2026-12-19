@@ -166,7 +166,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
         if ( commit && day.getEquivalentDayHundredths() != hundredths )
         {
           day.setEquivalentDayHundredths( hundredths );
-          markScheduleOutOfDate();
+          scheduleInputsChanged();
         }
         return null;
       }
@@ -219,7 +219,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
       if ( commit && !proposal.equals( day.getWorkPeriods() ) )
       {
         day.setWorkPeriods( proposal );
-        markScheduleOutOfDate();
+        scheduleInputsChanged();
         if ( dataColumn == FIELD.Periods.ordinal() )
           updateColumns();
       }
@@ -232,12 +232,12 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
     }
   }
 
-  /************************************* markScheduleOutOfDate ***********************************/
-  private void markScheduleOutOfDate()
+  /************************************* scheduleInputsChanged ***********************************/
+  private void scheduleInputsChanged()
   {
-    // mark retained results stale when the edited day types belong to an open plan
+    // record the scheduling edit when the day types belong to an open plan
     if ( getUserData() instanceof PlanContext context )
-      context.getPlan().markScheduleOutOfDate();
+      context.getPlan().scheduleInputsChanged();
   }
 
   /************************************* proposedPeriodCount *************************************/
@@ -358,7 +358,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
       return false;
 
     m_days.insertAll( insertIndex, prepared );
-    markScheduleOutOfDate();
+    scheduleInputsChanged();
 
     // update table dimensions after successful insertion
     setRowCount( m_days.size() );
@@ -386,7 +386,7 @@ public class DaysData extends TableData implements IDataSwapRows, IDataInsertDel
       throw new IllegalArgumentException( "Count must be positive" );
 
     var removed = new ArrayList<Object>( m_days.removeRange( deleteIndex, count ) );
-    markScheduleOutOfDate();
+    scheduleInputsChanged();
     setRowCount( m_days.size() );
     updateColumns();
     return removed;

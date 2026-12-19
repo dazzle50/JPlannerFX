@@ -27,6 +27,7 @@ import rjc.jplanner.gui.PlanContext;
 import rjc.jplanner.plan.Plan.ScheduleOutcome;
 import rjc.jplanner.plan.resources.Resource;
 import rjc.jplanner.plan.resources.Resource.FIELD;
+import rjc.jplanner.plan.resources.Resource.InitialsInputs;
 import rjc.jplanner.plan.resources.Resources;
 import rjc.table.data.IDataInsertDeleteRows;
 import rjc.table.data.IDataSwapRows;
@@ -115,6 +116,14 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
     return problem;
   }
 
+  /************************************* restoreInitialsInputs ***********************************/
+  public void restoreInitialsInputs( int row, Resource resource, InitialsInputs inputs )
+  {
+    // restore the resource's saved inputs before redrawing the affected row
+    m_resources.restoreInitialsInputs( row, resource, inputs );
+    signalRowChanged( row );
+  }
+
   /****************************************** swapRows *******************************************/
   /**
    * IDataSwapRows - Swaps two rows in the data model to support row reordering/sorting.
@@ -126,7 +135,18 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   @Override
   public boolean swapRows( int row1, int row2 )
   {
+    // keep resource lookup and scheduling in sync with the model order
+    if ( row1 == row2 )
+      return true;
+
+    boolean bothBlank = m_resources.get( row1 ).isBlank() && m_resources.get( row2 ).isBlank();
     Collections.swap( m_resources, row1, row2 );
+    if ( bothBlank && row1 != 0 && row2 != 0 )
+      return true;
+
+    m_resources.invalidateLookup();
+    if ( getUserData() instanceof PlanContext context )
+      context.getPlan().scheduleInputsChanged();
     return true;
   }
 
@@ -149,10 +169,15 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
 
     // insert the new rows and update row count
     m_resources.addAll( insertIndex, toInsert );
+    m_resources.invalidateLookup();
     // undo can restore named resources as well as insert blank rows
-    if ( getUserData() instanceof PlanContext context && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE
-        && toInsert.stream().anyMatch( resource -> !resource.isBlank() ) )
-      context.getPlan().resetCalculatedResults();
+    if ( getUserData() instanceof PlanContext context && toInsert.stream().anyMatch( resource -> !resource.isBlank() ) )
+    {
+      var plan = context.getPlan();
+      if ( plan.getScheduleOutcome() != ScheduleOutcome.NONE )
+        plan.resetCalculatedResults();
+      plan.scheduleInputsChanged();
+    }
     setRowCount( getRowCount() + toInsert.size() );
 
     return true;
@@ -172,10 +197,16 @@ public class ResourcesData extends TableData implements IDataSwapRows, IDataInse
   {
     // snapshot the resources being removed before clearing the sublist
     var deleted = new ArrayList<Object>( m_resources.subList( deleteIndex, deleteIndex + count ) );
-    if ( getUserData() instanceof PlanContext context && context.getPlan().getScheduleOutcome() != ScheduleOutcome.NONE
+    if ( getUserData() instanceof PlanContext context
         && deleted.stream().anyMatch( resource -> !( (Resource) resource ).isBlank() ) )
-      context.getPlan().resetCalculatedResults();
+    {
+      var plan = context.getPlan();
+      if ( plan.getScheduleOutcome() != ScheduleOutcome.NONE )
+        plan.resetCalculatedResults();
+      plan.scheduleInputsChanged();
+    }
     m_resources.subList( deleteIndex, deleteIndex + count ).clear();
+    m_resources.invalidateLookup();
     setRowCount( getRowCount() - count );
     return deleted;
   }

@@ -582,9 +582,18 @@ public class PlanProperties extends ScrollPane
 
     // use the overload that displays a missing start as blank
     m_defaultStart.setDateTime( (Object) m_plan.getDefaultStart() );
+    displayDateTime( m_savedWhen, m_plan.getSavedWhen() );
+
+    refreshScheduleDetails();
+    m_numberOf.redraw();
+  }
+
+  /************************************ refreshScheduleDetails ***********************************/
+  void refreshScheduleDetails()
+  {
+    // update calculated fields without reloading input controls
     displayDateTime( m_actualStart, m_plan.getEarliestTaskStart() );
     displayDateTime( m_end, m_plan.getLatestTaskEnd() );
-    displayDateTime( m_savedWhen, m_plan.getSavedWhen() );
     String schedule = switch ( m_plan.getScheduleOutcome() )
     {
       case NONE -> "Not scheduled";
@@ -595,9 +604,6 @@ public class PlanProperties extends ScrollPane
     m_schedule.setText( currentSchedule );
     // use the original result so a single-line field cannot strip line breaks from the hover text
     m_scheduleHelp.setText( "Currently: " + currentSchedule + "\n\n" + SCHEDULE_HELP );
-
-    // update the gui "number of" pane
-    m_numberOf.redraw();
   }
 
   /***************************************** updatePlan ******************************************/

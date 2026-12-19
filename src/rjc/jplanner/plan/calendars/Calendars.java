@@ -77,7 +77,7 @@ public class Calendars extends ArrayList<Calendar>
   /****************************************** setValue *******************************************/
   public String setValue( int calendarIndex, int field, Object newValue, boolean commit )
   {
-    // validate or apply a calendar field change and track whether it makes retained results stale
+    // validate or apply a calendar field change and track scheduling inputs
 
     // reject duplicate calendar names
     if ( field == Calendar.FIELD.Name.ordinal() )
@@ -96,8 +96,7 @@ public class Calendars extends ArrayList<Calendar>
 
     Calendar calendar = get( calendarIndex );
     Plan plan = m_weakPlan.get();
-    if ( !commit || field == Calendar.FIELD.Name.ordinal() || plan.getScheduleOutcome() == Plan.ScheduleOutcome.NONE
-        || plan.isScheduleOutOfDate() )
+    if ( !commit || field == Calendar.FIELD.Name.ordinal() )
       return calendar.setValue( field, newValue, commit );
 
     // compare contents before the calendar mutates its live exception map
@@ -109,7 +108,7 @@ public class Calendars extends ArrayList<Calendar>
     boolean changed = !Objects.equals( before, newValue );
     String problem = calendar.setValue( field, newValue, true );
     if ( changed && problem == null )
-      plan.markScheduleOutOfDate();
+      plan.scheduleInputsChanged();
     return problem;
   }
 

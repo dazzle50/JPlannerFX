@@ -88,10 +88,19 @@ public class MainTabs extends TabPane
   }
 
   /************************************* refreshPlanDetails **************************************/
-  public void refreshPlanDetails()
+  void refreshPlanDetails()
   {
+    // reload editable fields after an input or file change
     if ( m_plan != null )
       m_plan.updateFromPlan();
+  }
+
+  /************************************ refreshScheduleDetails ***********************************/
+  void refreshScheduleDetails()
+  {
+    // update calculated fields while preserving pending entries
+    if ( m_plan != null )
+      m_plan.refreshScheduleDetails();
   }
 
 }

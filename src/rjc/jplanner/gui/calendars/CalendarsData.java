@@ -167,7 +167,7 @@ public class CalendarsData extends TableData implements IDataSwapColumns, IDataI
     // insert the new columns and update column count
     m_calendars.addAll( insertIndex, toInsert );
     if ( !toInsert.isEmpty() )
-      plan.markScheduleOutOfDate();
+      plan.scheduleInputsChanged();
     setColumnCount( getColumnCount() + toInsert.size() );
 
     // ensure all inserted calendars have unique names by appending suffix if necessary
@@ -191,7 +191,7 @@ public class CalendarsData extends TableData implements IDataSwapColumns, IDataI
     var deleted = new ArrayList<Object>( m_calendars.subList( deleteIndex, deleteIndex + count ) );
     m_calendars.subList( deleteIndex, deleteIndex + count ).clear();
     if ( count > 0 && getUserData() instanceof PlanContext context )
-      context.getPlan().markScheduleOutOfDate();
+      context.getPlan().scheduleInputsChanged();
     setColumnCount( getColumnCount() - count );
     return deleted;
   }

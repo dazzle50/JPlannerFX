@@ -18,6 +18,7 @@
 
 package rjc.jplanner.gui.menu;
 
+import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.SeparatorMenuItem;
@@ -27,11 +28,6 @@ import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyCombination.Modifier;
 import javafx.scene.input.KeyEvent;
 import rjc.jplanner.gui.PlanContext;
-import rjc.jplanner.plan.Plan;
-import rjc.jplanner.plan.Plan.ScheduleOutcome;
-import rjc.jplanner.plan.schedule.Schedule;
-import rjc.jplanner.plan.tasks.TaskTiming;
-import rjc.table.signal.ObservableStatus.Level;
 import rjc.table.undo.UndoStack;
 
 /*************************************************************************************************/
@@ -59,12 +55,18 @@ public class EditMenu extends Menu
     getItems().add( redo() );
     getItems().add( new SeparatorMenuItem() );
     getItems().add( schedule() );
+
+    var automaticScheduleItem = new CheckMenuItem( "Automatic Scheduling" );
+    automaticScheduleItem.setSelected( context.isAutomaticScheduling() );
+    automaticScheduleItem.setOnAction( event -> context.setAutomaticScheduling( automaticScheduleItem.isSelected() ) );
+    getItems().add( automaticScheduleItem );
+
     var clearScheduleItem = new MenuItem( "Clear Schedule" );
-    clearScheduleItem.setDisable( true );
+    clearScheduleItem.disableProperty().bind( context.clearScheduleAvailableProperty().not() );
     clearScheduleItem.setOnAction( event ->
     {
-      clearSchedule();
-      clearScheduleItem.setDisable( true );
+      m_context.getGui().finishEditing();
+      m_context.clearSchedule();
     } );
     getItems().add( clearScheduleItem );
     getItems().add( findReplace() );
@@ -81,8 +83,6 @@ public class EditMenu extends Menu
       boolean redo = m_undostack.getIndex() < m_undostack.getSize();
       m_editRedo.setText( "Redo " + ( redo ? m_undostack.getRedoText() : "" ) );
       m_editRedo.setDisable( !redo );
-
-      clearScheduleItem.setDisable( !m_context.getPlan().hasCalculatedResults() );
     } );
   }
 
@@ -124,7 +124,11 @@ public class EditMenu extends Menu
     MenuItem editSchedule = new MenuItem( "Schedule" );
     var shortcut = new KeyCodeCombination( KeyCode.F9 );
     editSchedule.setAccelerator( shortcut );
-    editSchedule.setOnAction( event -> applySchedule() );
+    editSchedule.setOnAction( event ->
+    {
+      m_context.getGui().finishEditing();
+      m_context.applySchedule();
+    } );
 
     // table views consume key presses before the menu accelerator gets them
     m_context.getGui().addEventFilter( KeyEvent.KEY_PRESSED, event ->
@@ -136,50 +140,5 @@ public class EditMenu extends Menu
       }
     } );
     return editSchedule;
-  }
-
-  /**************************************** clearSchedule ****************************************/
-  private void clearSchedule()
-  {
-    // discard retained results after committing edits, which can already have cleared them
-    m_context.getGui().finishEditing();
-    Plan plan = m_context.getPlan();
-    if ( !plan.hasCalculatedResults() )
-      return;
-
-    plan.resetCalculatedResults();
-    m_context.refreshScheduleResults();
-    m_context.getStatus().update( Level.INFO, "Schedule cleared" );
-  }
-
-  /**************************************** applySchedule ****************************************/
-  private void applySchedule()
-  {
-    // finish active edits, run scheduling and report its outcome
-    m_context.getGui().finishEditing();
-    Plan plan = m_context.getPlan();
-    long revision = plan.getScheduleRevision();
-    try
-    {
-      Schedule.apply( plan );
-    }
-    catch ( RuntimeException failure )
-    {
-      String rejection = plan.getSchedulePreflightFailure();
-      if ( plan.getScheduleRevision() != revision )
-        m_context.refreshScheduleResults();
-      else
-        m_context.getGui().refreshSchedulePreflightFailure();
-      String message = rejection == null ? TaskTiming.statusSummary( plan.getScheduleReason() )
-          : "Scheduling could not start. " + TaskTiming.statusSummary( rejection );
-      m_context.getStatus().update( Level.ERROR, message );
-      return;
-    }
-
-    m_context.refreshScheduleResults();
-    if ( plan.getScheduleOutcome() == ScheduleOutcome.COMPLETE )
-      m_context.getStatus().update( Level.INFO, "Schedule complete" );
-    else
-      m_context.getStatus().update( Level.WARNING, "Schedule incomplete." );
   }
 }

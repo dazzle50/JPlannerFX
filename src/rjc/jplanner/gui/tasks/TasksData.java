@@ -324,7 +324,7 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
 
     m_tasks.addAll( insertIndex, blankTasks );
     if ( getUserData() instanceof PlanContext context )
-      context.getPlan().markScheduleOutOfDate();
+      context.getPlan().scheduleInputsChanged();
     setRowCount( m_tasks.size() );
     return true;
   }
@@ -355,7 +355,7 @@ public class TasksData extends TableData implements IDataSwapRows, IDataInsertDe
     var removedTasks = new ArrayList<Object>( m_tasks.subList( deleteIndex, deleteIndex + count ) );
     m_tasks.subList( deleteIndex, deleteIndex + count ).clear();
     if ( getUserData() instanceof PlanContext context )
-      context.getPlan().markScheduleOutOfDate();
+      context.getPlan().scheduleInputsChanged();
     setRowCount( m_tasks.size() );
     return removedTasks;
   }

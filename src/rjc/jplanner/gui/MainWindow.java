@@ -191,10 +191,26 @@ public class MainWindow extends Scene
   /************************************* refreshPlanDetails **************************************/
   public void refreshPlanDetails()
   {
-    // refresh schedule status even when the Plan tab is hidden
-    refreshTitle();
+    // reload plan fields after a change to inputs or file properties
     if ( m_tabs != null )
       m_tabs.refreshPlanDetails();
+    refreshScheduleViews();
+  }
+
+  /************************************ refreshScheduleDetails ***********************************/
+  void refreshScheduleDetails()
+  {
+    // publish calculated fields without affecting an active edit
+    if ( m_tabs != null )
+      m_tabs.refreshScheduleDetails();
+    refreshScheduleViews();
+  }
+
+  /************************************* refreshScheduleViews ************************************/
+  private void refreshScheduleViews()
+  {
+    // refresh the title and reports even when the Plan tab is hidden
+    refreshTitle();
     m_reports.values().forEach( Runnable::run );
   }
 

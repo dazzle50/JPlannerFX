@@ -105,6 +105,7 @@ public final class CommandTaskSetType implements IUndoCommand
     else
       m_task.resetCalculatedResults( false );
 
+    m_plan.scheduleInputsChanged();
     m_data.signalRowChanged( m_dataRow );
   }
 

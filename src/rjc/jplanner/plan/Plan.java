@@ -53,31 +53,32 @@ public class Plan
     NONE, COMPLETE, PARTIAL
   }
 
-  private String          m_title;                // plan title
-  private DateTime        m_start;                // plan default start date-time for scheduling
-  private Calendar        m_calendar;             // plan default calendar
-  private TimeSpan        m_endRounding;          // default end rounding copied into new tasks, null for none
-  private String          m_datetimeFormat;       // format to display date-times
-  private String          m_dateFormat;           // format to display dates
-  private String          m_filename;             // filename when saved or loaded
-  private String          m_fileLocation;         // file location
-  private String          m_savedBy;              // who saved last
-  private DateTime        m_savedWhen;            // when was last saved
-  private String          m_notes;                // plan notes
+  private String          m_title;                 // plan title
+  private DateTime        m_start;                 // plan default start date-time for scheduling
+  private Calendar        m_calendar;              // plan default calendar
+  private TimeSpan        m_endRounding;           // default end rounding copied into new tasks, null for none
+  private String          m_datetimeFormat;        // format to display date-times
+  private String          m_dateFormat;            // format to display dates
+  private String          m_filename;              // filename when saved or loaded
+  private String          m_fileLocation;          // file location
+  private String          m_savedBy;               // who saved last
+  private DateTime        m_savedWhen;             // when was last saved
+  private String          m_notes;                 // plan notes
 
-  private Tasks           tasks;                  // list of plan tasks
-  private Resources       resources;              // list of plan resources
-  private Calendars       calendars;              // list of plan calendars
-  private DayTypes        daytypes;               // list of plan day types
+  private Tasks           tasks;                   // list of plan tasks
+  private Resources       resources;               // list of plan resources
+  private Calendars       calendars;               // list of plan calendars
+  private DayTypes        daytypes;                // list of plan day types
 
-  private AllocationStore m_allocations;          // retained immutable calculated resource-task allocation intervals
-  private boolean         m_hasAllocationResults; // whether the retained attempt measured allocations, including an empty result
+  private AllocationStore m_allocations;           // retained immutable calculated resource-task allocation intervals
+  private boolean         m_hasAllocationResults;  // whether the retained attempt measured allocations, including an empty result
 
-  private ScheduleOutcome m_scheduleOutcome;      // outcome of the retained scheduling attempt
-  private String          m_scheduleReason;       // reason the retained attempt is partial
-  private String          m_preflightFailure;     // reason the latest scheduling request was rejected
-  private boolean         m_scheduleOutOfDate;    // whether retained results precede relevant input changes
-  private long            m_scheduleRevision;     // changes to retained results, independent of input history
+  private ScheduleOutcome m_scheduleOutcome;       // outcome of the retained scheduling attempt
+  private String          m_scheduleReason;        // reason the retained attempt is partial
+  private String          m_preflightFailure;      // reason the latest scheduling request was rejected
+  private boolean         m_scheduleOutOfDate;     // whether retained results precede relevant input changes
+  private long            m_scheduleRevision;      // changes to retained results, independent of input history
+  private long            m_scheduleInputRevision; // changes to inputs, including before the first attempt
 
   /**************************************** constructor ******************************************/
   public Plan()
@@ -270,6 +271,21 @@ public class Plan
   {
     // return the revision used to track changes to retained schedule results
     return m_scheduleRevision;
+  }
+
+  /*********************************** getScheduleInputRevision **********************************/
+  public long getScheduleInputRevision()
+  {
+    // report changes to scheduling inputs independently of retained results
+    return m_scheduleInputRevision;
+  }
+
+  /************************************* scheduleInputsChanged ***********************************/
+  public void scheduleInputsChanged()
+  {
+    // record the edit even when there is no current result to mark stale
+    m_scheduleInputRevision++;
+    markScheduleOutOfDate();
   }
 
   /*************************************** publishSchedule ****************************************/
@@ -577,7 +593,7 @@ public class Plan
   {
     // set the default start and mark retained results stale if it changes
     if ( !Objects.equals( m_start, start ) )
-      markScheduleOutOfDate();
+      scheduleInputsChanged();
     m_start = start;
   }
 
@@ -586,7 +602,7 @@ public class Plan
   {
     // set the default calendar and mark retained results stale if its identity changes
     if ( m_calendar != calendar )
-      markScheduleOutOfDate();
+      scheduleInputsChanged();
     m_calendar = calendar;
   }
 
